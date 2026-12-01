@@ -61,10 +61,14 @@ fn traced(seed: u64) -> bool {
 
 pub fn play_game(bots: [&mut dyn Agent; 2], seed: u64, config: &GameConfig) -> io::Result<GameResult> {
     let rules = &config.rules;
-    let mut sequence = PieceSequence::new(seed);
-    // おじゃまの穴の位置も両者で同じ乱数の列にする
-    let hole_seed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA5A5;
-    let mut players = [Player::new(&mut sequence, hole_seed), Player::new(&mut sequence, hole_seed)];
+    // 実機(ぷよテト2)は両者に別のミノ列を配り、おじゃまの穴の列も別に決まる(2026-11-28・ユーザー)。
+    // 1つの種から2人分を作る。同じ種で先後を入れ替えると、どちらの bot も両方の列を打つ
+    let mut sequences = [PieceSequence::new(seed), PieceSequence::new(seed.wrapping_mul(0xC2B2_AE3D_27D4_EB4F) ^ 0x5A5A_5A5A)];
+    let hole_seeds = [seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA5A5, seed.wrapping_mul(0x1656_67B1_9E37_79F9) ^ 0x3C3C];
+    let mut players = {
+        let [s0, s1] = &mut sequences;
+        [Player::new(s0, hole_seeds[0]), Player::new(s1, hole_seeds[1])]
+    };
     players[0].block_margin = config.block_margin;
     players[1].block_margin = config.block_margin;
     let mut needs_start = [true, true];
@@ -77,13 +81,26 @@ pub fn play_game(bots: [&mut dyn Agent; 2], seed: u64, config: &GameConfig) -> i
     let mut clock = [0u32; 2];
 
     for _turn in 0..config.max_pieces {
-        let active = [!config.timed || clock[0] <= clock[1], !config.timed || clock[1] <= clock[0]];
+        // 時間ありの対局は、時刻の早い方だけが置く。同じ時刻なら、置いた数の少ない方(それも同じなら種と手番で交互)。
+        // 両者が同じ瞬間に置いて同じ手で同時に詰まることは、実機では無い(2026-11-28・ユーザー)
+        let active = if config.timed {
+            let first = if clock[0] != clock[1] {
+                (clock[1] < clock[0]) as usize
+            } else if players[0].stats.pieces != players[1].stats.pieces {
+                (players[1].stats.pieces < players[0].stats.pieces) as usize
+            } else {
+                (seed.wrapping_add(_turn as u64) % 2) as usize
+            };
+            [first == 0, first == 1]
+        } else {
+            [true, true]
+        };
         for i in 0..2 {
             if !active[i] {
                 continue;
             }
             if needs_start[i] {
-                let bag_state = players[i].bag_state(&mut sequence);
+                let bag_state = players[i].bag_state(&mut sequences[i]);
                 bots[i].start(&players[i], &bag_state)?;
                 needs_start[i] = false;
             } else if let Some((placement, new_pieces)) = &last[i] {
@@ -131,7 +148,7 @@ pub fn play_game(bots: [&mut dyn Agent; 2], seed: u64, config: &GameConfig) -> i
             }
             players[i].stats.template_alive.push(alive.is_some());
             let before = (players[i].state.board.max_height(), players[i].incoming_lines(), players[i].stats.received);
-            if let Ok(outcome) = players[i].place(&placement, rules, &mut sequence) {
+            if let Ok(outcome) = players[i].place(&placement, rules, &mut sequences[i]) {
                 // 調べもの用: 環境変数 ARENA_TRACE に対局の種を入れると、その局の1手ずつを標準エラーに出す(2026-11-09)
                 if traced(seed) {
                     let p = &players[i];

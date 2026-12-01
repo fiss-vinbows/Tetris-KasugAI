@@ -22,8 +22,40 @@
 
 ## 強さ
 
-対戦シミュレーターでの Cold Clear 2 との対戦です(2026-11-14〜15、2e494d4 以降の探索。実機の時間を数える `--timed`、
-壁に止められる再現あり)。勝率は引き分けを除いて数えています。
+2026-11-28 に、対戦シミュレーターの規則を実機に合わせて直しました。
+
+- 両者に別のミノ列を配る(以前は両者が同じミノ列で、同じ開幕テンプレートだと同じ手を打っていた)
+- REN の攻撃は、消すたびに相手へ送る(以前は REN が終わってからまとめて送っていた。実機は1REN ごとにせり上がりが増える)
+- 時間ありの対局で、両者が同じ瞬間に置いて同時に詰まることをなくした
+
+新しい規則での Cold Clear 2 との対戦です(CC2 の思考 100 ms、`--timed`、壁に止められる再現あり、256局ずつ)。
+勝率は引き分けを除いて数えています。引き分けは、手数の上限まで決着しなかった局です。
+
+| 開幕 | 打ち方(重み) | 局数 | 勝ち / 負け / 引き分け | 勝率 | 95%信頼区間 | 以前の規則(同じ条件) |
+|---|---|---:|---:|---:|---:|---:|
+| TDテンプレ(`td`) | B2B 重視(`b2b`) | 256 | 142 / 95 / 19 | **59.9%** | 53.6〜65.9% | 51.0% |
+| 種3C4W(`seed3`) | 標準(`run16`) | 256 | 156 / 76 / 24 | **67.2%** | 61.0〜73.0% | 75.1% |
+
+規則を直すと、C4W(種3)は下がり、TDテンプレで打つ B2B 重視は上がりました。以前の規則では、REN の攻撃がまとめて届くこと
+と、両者が同じミノを引くことが、C4W に有利に働いていました。
+
+```bash
+target/release/tetrisai-arena.exe --games 256 --a-weights config/weights/b2b.toml --a-opening td --block-margin 1 --timed --threads 12
+```
+
+### Rydia
+
+`rydia` は、B2B 重視(`b2b`)から始めて、新しい規則で KasugAI どうしの自己対戦(SPSA)で調整した重みです(2026-12-01)。
+自己対戦で強くなった向きが Cold Clear 2 にも効くかを、10世代ごとに Cold Clear 2 と打って確かめながら育てました。
+
+- 対戦シミュレーター(探索幅 64・開幕 `td`)で、Cold Clear 2 と固定のミノ列で1000局打って 65.5%(引き分けは0.5点)
+- 実機(ぷよテト2、UED の全自動、開幕 `td`)で、Cold Clear 2 に5勝1敗(6局)。置きミスは確かめられた2,695手で0回
+
+開幕は学習と同じ `td` で使います(`--opening td+style=rydia`)。
+
+### 以前の規則での記録
+
+以下は、規則を直す前(2026-11-14〜15、2e494d4 以降の探索)の記録です。上の表とは比べられません。
 
 | 開幕 | 打ち方(重み) | CC2 の思考 | 局数 | 勝ち / 負け / 引き分け | 勝率 | 95%信頼区間 |
 |---|---|---:|---:|---:|---:|---:|
@@ -81,7 +113,7 @@ target/release/tetrisai-bot.exe --config config/weights/run16.toml --opening no_
 
 `--opening` の値は `default`・`random`・`no_c4w`(開幕C4Wを除く)・`td`・`tsd`・`seed3`・`pco`(開幕パフェ)・`ban_c4w`(開幕も中盤も C4W を組まない。相手の C4W には早撃ちで答える)です。
 
-細かく選ぶ時は「`td+tsd+seed3+pco`」のように開幕を `+` でつなぎます(対局ごとに均等に選ぶ。`pco` は組める見込みがあれば先に狙う。何も選ばない時は `plain`)。`no_mid_c4w` を足すと中盤も C4W を使いません(開幕C4W を選んだ局を除く)。`style=名前` を足すと、`--config` と同じフォルダの `styles.toml` で引いた重み(`standard` は run16、`b2b` は B2B 重視)を `--config` の代わりに読みます(例: `--opening td+tsd+no_mid_c4w+style=b2b`)。ほかのオプションは `crates/bot/src/main.rs` の先頭に書いてあります。
+細かく選ぶ時は「`td+tsd+seed3+pco`」のように開幕を `+` でつなぎます(対局ごとに均等に選ぶ。`pco` は組める見込みがあれば先に狙う。何も選ばない時は `plain`)。`no_mid_c4w` を足すと中盤も C4W を使いません(開幕C4W を選んだ局を除く)。`style=名前` を足すと、`--config` と同じフォルダの `styles.toml` で引いた重み(`standard` は run16、`b2b` は B2B 重視、`rydia` は Rydia)を `--config` の代わりに読みます(例: `--opening td+tsd+no_mid_c4w+style=b2b`)。ほかのオプションは `crates/bot/src/main.rs` の先頭に書いてあります。
 
 [UED](https://github.com/fiss-vinbows/Universal_Engine_Dock) には KasugAI の bot と重みが同梱されています。作った bot と重みは [Releases](https://github.com/fiss-vinbows/Tetris-KasugAI/releases) にもあります。
 
@@ -94,6 +126,7 @@ target/release/tetrisai-bot.exe --config config/weights/run16.toml --opening no_
 | `config/weights/run17_td.toml` | TDテンプレを前提にした重み(`--opening td` で使う。速攻を受けたら TSD の後に C4W へ) |
 | `config/weights/run16_rush.toml` | 相手が C4W を目指したら、C4W で対抗せずに攻撃で潰す(早撃ち) |
 | `config/weights/cc2_c4w.toml` | 開幕 `seed3` で Cold Clear 2 と戦う専用(run16 から CC2 相手に自動調整) |
+| `config/weights/rydia.toml` | Rydia(b2b から新しい規則の自己対戦で調整。開幕 `td` で使う) |
 
 古い重みも、調べた時の記録として残しています。どれが何かは各ファイルの先頭にあります。
 

@@ -46,8 +46,10 @@ hole_keep_chance = 0.5
 # 攻撃が届くまでの時間差(ミノ数換算)。確認済み(2026-10-20、ユーザー): 1手分くらい
 delay_pieces = 1
 # REN 中(ラインを消し続けている間)の攻撃はゲージにため、ラインを消さないミノを置いた時点で
-# まとめて送るか。出典: 攻略wiki VSページ・tetris.wiki。false なら消した手ごとにすぐ送る
-send_after_ren_ends = true
+# まとめて送るか。false なら消した手ごとにすぐ送る。
+# 以前は攻略wiki VSページ・tetris.wiki をもとに true にしていた。2026-11-28、ユーザー(実戦経験あり)から
+# 「実機は1REN ごとにせり上がりが増える」と聞いて false にした
+send_after_ren_ends = false
 # 攻撃を自分への予告の打ち消し(相殺)に先に使うか。
 # 確認済み(2026-10-20、ユーザー): REN 中も、消すたびに生まれた攻撃がすぐ予告を打ち消す
 cancel_incoming_first = true

@@ -502,13 +502,25 @@ mod tests {
     }
 
     #[test]
-    fn テトリスはゲージにたまりrenが途切れたら送る() {
+    fn テトリスは消した手ですぐ送る() {
+        // ぷよテト2 は1REN ごとに相手のせり上がりが増える(2026-11-28・ユーザー)ので、消した手ごとに送る
         // 4段の右端が空いた盤面(上に1マス残るのでパフェにはならない)
         let board = Board::from_rows(&[".#........", "#########.", "#########.", "#########.", "#########."]);
         let (mut p, mut seq) = player(board, &[Piece::I, Piece::O]);
         let r = p.place(&at(Piece::I, Rotation::East, 9, 2), &rules(), &mut seq).unwrap();
+        assert_eq!((r.send, p.gauge, p.stats.sent), (4, 0, 4), "消した手で送る");
+    }
+
+    #[test]
+    fn send_after_ren_endsならゲージにためrenが途切れたら送る() {
+        // 以前の規則(REN が終わってからまとめて送る)も、設定で選べる
+        let mut rules = rules();
+        rules.garbage.send_after_ren_ends = true;
+        let board = Board::from_rows(&[".#........", "#########.", "#########.", "#########.", "#########."]);
+        let (mut p, mut seq) = player(board, &[Piece::I, Piece::O]);
+        let r = p.place(&at(Piece::I, Rotation::East, 9, 2), &rules, &mut seq).unwrap();
         assert_eq!((r.send, p.gauge), (0, 4), "消した手ではまだ送らない");
-        let r = p.place(&at(Piece::O, Rotation::North, 4, 0), &rules(), &mut seq).unwrap();
+        let r = p.place(&at(Piece::O, Rotation::North, 4, 0), &rules, &mut seq).unwrap();
         assert_eq!((r.send, p.gauge, p.stats.sent), (4, 0, 4), "消さない手で放つ");
     }
 
@@ -518,9 +530,9 @@ mod tests {
         let board = Board::from_rows(&[".#........", "#########.", "#########.", "#########.", "#########."]);
         let (mut p, mut seq) = player(board, &[Piece::I, Piece::O]);
         p.receive(3, &rules());
-        p.place(&at(Piece::I, Rotation::East, 9, 2), &rules(), &mut seq).unwrap();
+        let r = p.place(&at(Piece::I, Rotation::East, 9, 2), &rules(), &mut seq).unwrap();
         assert_eq!(p.incoming_lines(), 0);
-        assert_eq!((p.stats.cancelled, p.gauge), (3, 1));
+        assert_eq!((p.stats.cancelled, r.send, p.gauge), (3, 1, 0), "相殺の残りの1行を送る");
     }
 
     #[test]

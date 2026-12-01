@@ -3,3 +3,4 @@
 # 重みを入れ替えたら、ここのファイル名を直す
 standard = "run16.toml"
 b2b = "b2b.toml"
+rydia = "rydia.toml"
