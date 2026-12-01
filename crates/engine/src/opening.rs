@@ -121,7 +121,9 @@ const EXCLUDED_TEMPLATES: [&str; 1] = ["タンドリーチキン積み"];
 /// 【2026-11-13・DESIGN.md 8.14 段階2b】土台から自動で探した「自動探索TD-A」(`data/td_generated.json`)を、くろみつ砲を組めない
 /// 並び(5%ほど)の次の候補にした。土台と TST の場所は迷走砲(Zも置く形)の左右反転と同じで、2・3巡目の図だけを自動で作ったもの。くろみつ砲を組める並びではすべて組めて1人の TST→TSD→パフェもほぼ同じだが、先に選ぶと
 /// 開幕C4W 相手の勝率が 21.7% → 20.2% に下がった(6000局。TSD を飛ばすパフェの逃げ道がほぼ無いため。開幕TSD 相手は 35.3% → 38.8%)。
-const PRIORITY_TEMPLATES: [&str; 4] = ["くろみつ砲", "自動探索TD-A", "はちみつ砲", "迷走砲"];
+/// 【2026-11-15・ユーザー「自動探索TD-Aの表示を廃止してほしい。結局新しいTDテンプレ作成には至らなかったので迷走砲に戻してほしい」】
+/// 自動探索TD-A を外し、前の順(くろみつ砲 → はちみつ砲 → 迷走砲)に戻した。図のデータ(`data/td_generated.json`)は td_gen の記録として残す
+const PRIORITY_TEMPLATES: [&str; 3] = ["くろみつ砲", "はちみつ砲", "迷走砲"];
 
 /// 優先テンプレがどれも組めない時に狙う順(2026-11-11)。1人で組ませた時(`td_solo_probe`、1000局)の TST→TSD→パフェは
 /// PC-Spin 31.4%・ベーカリーTD 28.3%・ホットケーキ積み 26.9%・皐月積み 12.0%。
@@ -189,12 +191,9 @@ fn skipped_form(template: &str, section: &str) -> bool {
 pub(crate) fn all_templates() -> &'static [Arc<Template>] {
     static TEMPLATES: OnceLock<Vec<Arc<Template>>> = OnceLock::new();
     TEMPLATES.get_or_init(|| {
-        let mut raw: Vec<RawTemplate> =
+        let raw: Vec<RawTemplate> =
             serde_json::from_str(include_str!("../data/td_templates.json")).expect("td_templates.json を読めない");
-        // 自動で探して作ったテンプレ(`examples/td_gen.rs`、DESIGN.md 8.14。TBA の図には無く、全自動だけで使う)
-        let generated: Vec<RawTemplate> =
-            serde_json::from_str(include_str!("../data/td_generated.json")).expect("td_generated.json を読めない");
-        raw.extend(generated);
+        // 【2026-11-15・ユーザー「自動探索TD-Aの表示を廃止してほしい」】自動で探して作ったテンプレ(`data/td_generated.json`)は読まない
         raw.into_iter()
             .filter(|t| !EXCLUDED_TEMPLATES.contains(&t.name.as_str()))
             .map(|t| {
@@ -1333,7 +1332,7 @@ pub(crate) mod tests {
     #[test]
     fn priority_templates_in_order() {
         let names: Vec<&str> = priority_templates().iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, ["くろみつ砲", "自動探索TD-A", "はちみつ砲", "迷走砲"]);
+        assert_eq!(names, ["くろみつ砲", "はちみつ砲", "迷走砲"]);
         // 迷走砲の1巡目の図は Iミノが左端のものだけ
         let meisou = &tpl("迷走砲");
         let first: Vec<&Form> = meisou.forms.iter().filter(|f| f.is_first()).collect();
