@@ -8,7 +8,6 @@ use std::collections::HashSet;
 
 use tetrisai_core::{generate, Board, Move, Piece, Rules, Spin};
 
-use crate::eval::ren_potential;
 use crate::opening::Opening;
 use crate::search::Root;
 use crate::shape;
@@ -72,6 +71,37 @@ fn walk(
     }
 }
 
+/// 情報パネルの「最大REN」に出す、続けて消せる回数(今続いている分を含む。REN 数はこれから1を引く)。
+/// REN をつなげる意思が無ければ 0(パネルに出さない)。`downstack` は `downstack_ren` の1つ目(見えているミノで続けて消せる回数)。
+///
+/// 【2026-11-15・ユーザー「最大RENの表示は明確にRENをつなげる意思があるときだけ表示したい」「C4Wの積み込み分をすべて消化して
+/// せり上がりの分までつなげる際には読める範囲でつなげられるREN数を一手ごとに更新して表示させたい」】
+/// - C4W を組んでいる・撃っている(中あけがあり、C4W を使える)時: 中あけ・種・その下の掘れる行の数。撃っている間は、見えている
+///   ミノで続けられる回数の方が多ければそちら
+/// - 中あけが無くても、REN の途中で読み筋の1手目が消す時か、読み筋が1〜3手目を続けて消す時(2REN 以上の REN を始める時。
+///   パフェなどで2手続けて消すだけの読み筋は除く): 見えているミノで
+///   続けて消せる回数(局面ごとに数え直すので、1手ごとに変わる)
+/// - それ以外(REN をつなげない手・たまたま消せる形): 0
+pub fn ren_target(root: &Root, plan: &[Move], rules: &Rules, downstack: u32) -> u32 {
+    let board = &root.state.board;
+    let mut state = root.state;
+    let clears: Vec<u32> = plan.iter().take(3).map(|m| state.apply(&m.placement, rules).lines).collect();
+    let first = clears.first().is_some_and(|&l| l > 0);
+    let continuing = first && (root.state.consecutive_clears > 0 || (clears.len() == 3 && clears.iter().all(|&l| l > 0)));
+    let well = shape::ren_rows(board);
+    let c4w_on = !(root.opening.is_active() && !root.opening_well) && !root.no_c4w && !root.strategy.avoids_c4w();
+    if well > 0 && c4w_on {
+        let c4w = root.state.consecutive_clears + well + shape::c4w_dig_rows(board);
+        return if continuing { c4w.max(downstack) } else { c4w };
+    }
+    if continuing {
+        // 1手目で消すので、少なくとも今の REN の次の1回は続く(見えているミノでの数え直しがまだの時)
+        downstack.max(root.state.consecutive_clears + 1)
+    } else {
+        0
+    }
+}
+
 /// 狙い筋の文言(改行で2行まで)。`plan` は最善の読み筋(1手目から)。
 ///
 /// 【2026-11-03】作戦層で「C4W で対抗」「早撃ち」を選んでいる時は、1行目を作戦と理由(相手の C4W の行数。情報パネルの
@@ -103,14 +133,17 @@ fn describe_plan(root: &Root, plan: &[Move], rules: &Rules) -> String {
     // 読み筋を置いていき、手ごとの消し方を調べる
     let mut state = root.state;
     let clears: Vec<_> = plan.iter().map(|m| state.apply(&m.placement, rules)).collect();
-    let rows = shape::ren_rows(&board);
-    if rows > 0 {
+    let well = shape::ren_rows(&board);
+    if well > 0 {
+        // 【2026-11-15・ユーザー「C4WのREN予測については掘りRENの領域も予測RENに含めてください」】中あけと種の下の、
+        // REN を続けて掘れる行も行数と火力に含める
+        let rows = well + shape::c4w_dig_rows(&board);
         let first_clears = clears.first().is_some_and(|c| c.lines > 0);
         if root.state.consecutive_clears > 0 || first_clears {
             return format!("C4W 撃ち中\n毎手1ライン消す(残り{rows}行)");
         }
         let seed = shape::center_well_seed(&board) % 4;
-        let fire = ren_potential(rules, &board, 0);
+        let fire: u32 = (0..rows).map(|k| rules.combo_attack(k)).sum();
         return format!("C4W積み込み中\n種{seed}・{rows}行(撃てば火力{fire})");
     }
     // 【2026-11-08・ユーザー「相殺外しをする旨を情報パネルに記載してほしい」】この手でせり上がる予告があり、今のミノで
@@ -237,6 +270,42 @@ mod tests {
         let mut during = r.clone();
         during.state.consecutive_clears = 2;
         assert_eq!(describe(&during, &[keep], &rules), "C4W 撃ち中\n毎手1ライン消す(残り8行)");
+    }
+
+    #[test]
+    fn 中あけの下の掘りrenの行も数える() {
+        // 【2026-11-15】中あけ1行・種2行(中央に1マス・2マス)の下に、中央に穴のあるおじゃま3行、その下は左の壁の列に穴
+        let rules = Rules::ppt2();
+        let r = root(&["###....###", "####...###", "#####..###", "######.###", "######.###", "###.######", "#########."]);
+        assert_eq!(shape::c4w_dig_rows(&r.state.board), 3);
+        // 1 + 2 + 3 = 6行。REN 表 0+0+1+1+2+2 = 6
+        let keep = find_move(&r, Piece::O, 0, Spin::None);
+        assert_eq!(describe(&r, &[keep], &rules), "C4W積み込み中\n種3・6行(撃てば火力6)");
+    }
+
+    #[test]
+    fn 最大renはrenをつなげる時だけ() {
+        // 【2026-11-15】C4W を組んでいる時は、中あけ・種・掘れる行の数(6回)
+        let rules = Rules::ppt2();
+        let c4w = root(&["###....###", "####...###", "#####..###", "######.###", "######.###", "###.######", "#########."]);
+        let keep = find_move(&c4w, Piece::O, 0, Spin::None);
+        assert_eq!(ren_target(&c4w, &[keep], &rules, 0), 6);
+        // C4W を使わない作戦(早撃ち)なら、中あけがあっても消さない手では出さない
+        let rush = Root { strategy: Strategy::Rush, ..c4w.clone() };
+        assert_eq!(ren_target(&rush, &[keep], &rules, 0), 0);
+        // 中あけの無い盤面: たまたま消せる形でも、1手目だけ消す読み筋なら出さない
+        let plain = root(&["#########.", "#########.", "########.."]);
+        let i = find_move(&plain, Piece::I, 2, Spin::None);
+        assert_eq!(ren_target(&plain, &[i], &rules, 3), 0);
+        // REN の途中で1手目も消すなら、見えているミノで続けられる回数(1手ごとに数え直した値)
+        let mut during = plain.clone();
+        during.state.consecutive_clears = 4;
+        assert_eq!(ren_target(&during, &[i], &rules, 7), 7);
+        // 数え直す前でも、少なくとも次の1回(今の4回 + 1)
+        assert_eq!(ren_target(&during, &[i], &rules, 0), 5);
+        // REN の途中でも、1手目で消さない(REN を切る)なら出さない
+        let o = find_move(&plain, Piece::O, 0, Spin::None);
+        assert_eq!(ren_target(&during, &[o], &rules, 7), 0);
     }
 
     #[test]

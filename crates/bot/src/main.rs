@@ -57,6 +57,10 @@ struct Best {
     c4w_ren: u32,
     /// Downstack(掘り)で続けて消せる回数の見込み(送る時は `ren_count` で REN 数にする)と、見えているミノをすべて使って消し切れたか(2026-11-07)
     downstack_ren: (u32, bool),
+    /// 情報パネルの「最大REN」に出す、続けて消せる回数(REN をつなげる意思が無ければ 0。`aim::ren_target`。2026-11-15)
+    ren_target: u32,
+    /// `ren_target` を数え直すための局面と読み筋(Downstack を数えた後に更新する)
+    root: Root,
 }
 
 #[derive(Default)]
@@ -331,12 +335,24 @@ fn worker(bot: &Bot, weights: &Weights, rules: &Rules, max_width: usize, specula
                 break;
             }
             let aim = tetrisai_engine::aim::describe(&root, &result.plan, rules);
-            let rows = tetrisai_engine::shape::ren_rows(&root.state.board);
+            // 【2026-11-15・ユーザー「掘りRENの領域も予測RENに含めて」】中あけと種の下の、REN を続けて掘れる行も数える
+            let board = &root.state.board;
+            let well = tetrisai_engine::shape::ren_rows(board);
+            let rows = if well > 0 { well + tetrisai_engine::shape::c4w_dig_rows(board) } else { 0 };
             let c4w_ren = if rows > 0 { root.state.consecutive_clears + rows } else { 0 };
-            s.best = Some(Best { result, nodes, nps, width, aim, c4w_ren, downstack_ren });
+            let ren_target = tetrisai_engine::aim::ren_target(&root, &result.plan, rules, downstack_ren.0);
+            s.best = Some(Best { result, nodes, nps, width, aim, c4w_ren, downstack_ren, ren_target, root: root.clone() });
             drop(s);
             if width == 8 {
                 downstack_ren = tetrisai_engine::aim::downstack_ren(&root, rules);
+                // 【2026-11-15】見えているミノで続けられる回数を、次の探索を待たずに最大REN へ入れる(1手ごとに更新するため)
+                let mut s = bot.shared.lock().unwrap();
+                if s.generation == generation {
+                    if let Some(best) = s.best.as_mut() {
+                        best.downstack_ren = downstack_ren;
+                        best.ren_target = tetrisai_engine::aim::ren_target(&best.root, &best.result.plan, rules, downstack_ren.0);
+                    }
+                }
             }
             width *= 2;
         }
@@ -364,6 +380,8 @@ fn suggestion(best: Option<&Best>) -> Value {
         "c4w_ren": ren_count(best.c4w_ren),
         "downstack_ren": ren_count(best.downstack_ren.0),
         "downstack_ren_open": best.downstack_ren.1,
+        // 【2026-11-15・ユーザー「最大RENの表示は明確にRENをつなげる意思があるときだけ」】情報パネルの「最大REN」(0 なら出さない)
+        "ren_target": ren_count(best.ren_target),
         "difficulty": candidates.iter().map(|c| json!({
             "soft_drop_sections": c.mv.soft_drop_sections,
             "mid_air_stops": c.mv.mid_air_stops,

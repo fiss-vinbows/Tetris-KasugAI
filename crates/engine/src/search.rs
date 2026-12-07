@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use crate::opening::Opening;
 use crate::strategy::Strategy;
 use crate::eval::{
-    battle_value, counter_fire_value, evaluate, low_clear_value, opponent_threat, ren_potential, reward, rival_fire_value, ren_cut_value, tsd_fire_value, BattleContext, EvalContext, Garbage, Weights,
+    battle_value, counter_fire_value, evaluate, low_clear_value, opponent_threat, ren_potential, reward, rival_fire_value, ren_cut_value, ren_pressure, tsd_fire_value, BattleContext, EvalContext, Garbage, Weights,
 };
 use tetrisai_core::{generate_into, Board, ClearResult, Move, Piece, Placement, PlayerState, Rules, Spawn};
 
@@ -72,6 +72,9 @@ pub struct Root {
     pub opening_well: bool,
     /// C4W を使わない(中あけの評価・REN を切った手の減点を使わない。`OpeningTracker::bans_c4w`。2026-11-13)
     pub no_c4w: bool,
+    /// 1手目の事前の加点(AlphaZero 型の方策。tetrisai-az。2026-12-04)。空でなければ、1手目はここにある手だけを読み、
+    /// その手の点に加点を足す
+    pub root_prior: Vec<(Placement, f32)>,
 }
 
 impl Root {
@@ -141,6 +144,25 @@ pub struct Candidate {
     pub score: f32,
 }
 
+/// 読み終えた局面(最後の層の1つ)。AlphaZero 型の価値の頭で採点し直すために外に出す(tetrisai-az。2026-12-04)
+#[derive(Clone, Copy, Debug)]
+pub struct Leaf {
+    /// この局面に至る1手目
+    pub first: Placement,
+    /// 探索の点(報酬の合計 + 盤面の評価)
+    pub score: f32,
+    pub state: PlayerState,
+    pub hold: Option<Piece>,
+    /// 次に操作ミノになるミノの、`Root::queue` での位置
+    pub next: usize,
+    /// 予告のうち、相殺かせり上がりで片付いた行数(古いほうから)
+    pub consumed: u32,
+    /// 予告のうち、せり上がったとみなした行数
+    pub risen: u32,
+    /// 相手に届く攻撃(相殺に使った分を除く)の合計
+    pub outgoing: u32,
+}
+
 #[derive(Clone, Debug)]
 pub struct SearchResult {
     /// 1手目の候補(良い順)。
@@ -151,6 +173,8 @@ pub struct SearchResult {
     pub nodes: u64,
     /// 読んだ手数。
     pub depth: usize,
+    /// 読み終えた局面(最後の層)
+    pub leaves: Vec<Leaf>,
 }
 
 /// 置いたミノが全部この高さ以上なら負け(可視20行より上で固定した)。
@@ -257,7 +281,7 @@ pub fn search(
     // 【2026-11-09】開幕パフェの間は、pco.rs が選んだ位置に置く(入らなければふつうに考える)
     if let Opening::Pco(loc) = &root.opening {
         if let Some(mv) = crate::pco::to_move(&root.state.board, &crate::pco::Action { loc: *loc }, rules) {
-            return Some(SearchResult { candidates: vec![Candidate { mv, score: 0.0 }], plan: vec![mv], nodes: 0, depth: 1 });
+            return Some(SearchResult { candidates: vec![Candidate { mv, score: 0.0 }], plan: vec![mv], nodes: 0, depth: 1, leaves: Vec::new() });
         }
         let mut free = root.clone();
         free.opening = Opening::None;
@@ -352,6 +376,14 @@ pub fn search(
                         continue;
                     }
                     let off_template = template_only && !allowed.contains(&mv.placement);
+                    let prior = if depth == 0 && !root.root_prior.is_empty() {
+                        match root.root_prior.iter().find(|(p, _)| *p == mv.placement) {
+                            Some(&(_, b)) => b,
+                            None => continue,
+                        }
+                    } else {
+                        0.0
+                    };
                     let mut state = parent.state;
                     let result = state.apply(&mv.placement, rules);
                     // 図に無くても、Tスピンダブル以上とパフェは撃てる(消えた後の図と撃ち方がずれると、撃つ手が図に無い手に
@@ -388,7 +420,7 @@ pub fn search(
                             0.0
                         }
                         + reward(weights, rules, mv, &result)
-                        + if root.no_c4w { 0.0 } else { ren_cut_value(weights, parent.state.consecutive_clears, result.lines, &state.board) }
+                        + if root.no_c4w { 0.0 } else { ren_cut_value(weights, parent.state.consecutive_clears, result.lines, &state.board, ren_pressure(weights, incoming_total - parent.consumed, &battle)) }
                         + rival_fire_value(weights, root.strategy, parent.state.consecutive_clears, result.lines, &parent.state.board, battle.opponent_rows)
                         + if root.opening.is_active() {
                             0.0
@@ -400,6 +432,7 @@ pub fn search(
                                 incoming_total - parent.consumed,
 )
                         };
+                    r += prior;
                     // 序盤のテンプレ: 図どおりの手に加点する。消した後は、消した回数が TEMPLATE_CLEARS に届くまで続ける
                     // (読みの中では消えた行を図から取り除かないので、消した後の加点は次に局面を受け取ってから)
                     let mut on_template = 0;
@@ -440,7 +473,8 @@ pub fn search(
                     let ctx = EvalContext {
                         t_available,
                         garbage,
-                        consecutive_clears: state.consecutive_clears,
+                        // 【2026-12-02】ren_cut_calm で追撃が来そうにない時は、残った中あけを REN をやり直す前提で見る(続けている REN の分を上乗せしない)
+                        consecutive_clears: if weights.ren_cut_calm && !ren_pressure(weights, pending, &battle) { 0 } else { state.consecutive_clears },
                         opponent_rows: battle.opponent_rows,
                         opening: root.opening.is_active() && !root.opening_well,
                         strategy: root.strategy,
@@ -556,7 +590,8 @@ pub fn search(
                         let ctx = EvalContext {
                             t_available: 1,
                             garbage,
-                            consecutive_clears: state.consecutive_clears,
+                            // 【2026-12-02】ren_cut_calm で追撃が来そうにない時は、残った中あけを REN をやり直す前提で見る(続けている REN の分を上乗せしない)
+                        consecutive_clears: if weights.ren_cut_calm && !ren_pressure(weights, pending, &battle) { 0 } else { state.consecutive_clears },
                         opponent_rows: battle.opponent_rows,
                             opening: root.opening.is_active() && !root.opening_well,
                             strategy: root.strategy,
@@ -575,7 +610,7 @@ pub fn search(
                                 0.0
                             }
                             + reward(weights, rules, mv, &result)
-                            + if root.no_c4w { 0.0 } else { ren_cut_value(weights, node.state.consecutive_clears, result.lines, &state.board) }
+                            + if root.no_c4w { 0.0 } else { ren_cut_value(weights, node.state.consecutive_clears, result.lines, &state.board, ren_pressure(weights, incoming_total - node.consumed, &battle)) }
                             + rival_fire_value(weights, root.strategy, node.state.consecutive_clears, result.lines, &node.state.board, battle.opponent_rows)
                             + if root.opening.is_active() {
                                 0.0
@@ -626,7 +661,20 @@ pub fn search(
     }
     plan.reverse();
 
-    Some(SearchResult { candidates, plan, nodes, depth: last })
+    let leaves = layers[last]
+        .iter()
+        .map(|n| Leaf {
+            first: layers[1][n.first as usize].mv.unwrap().placement,
+            score: n.score,
+            state: n.state,
+            hold: n.hold,
+            next: n.next,
+            consumed: n.consumed,
+            risen: n.risen,
+            outgoing: n.outgoing,
+        })
+        .collect();
+    Some(SearchResult { candidates, plan, nodes, depth: last, leaves })
 }
 
 #[cfg(test)]

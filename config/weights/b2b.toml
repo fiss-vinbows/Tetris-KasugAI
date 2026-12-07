@@ -1,3 +1,29 @@
+# 【2026-12-07・ユーザー「TST→TSD の C-Spin まで読めるようにして。屋根を作る読みだけを入れた方がいいかもしれません」】屋根まで置いた
+# C-spin の骨組み(残りを3つまでのミノで埋めれば TST→TSD が入る形)に c_spin_roof = 3 を足した(TST を撃つと同じ点を返す)。
+# 同じ種で b2b 同士 49.5%(512局)・CC2 相手 55.6%(なしも 55.6%)で強さは同じ、TST は1局 0.47→0.73 回(CC2 相手)。評価は約1割遅くなる。
+# 【2026-11-23・ユーザー「トの字の穴があるときにTSTとして消化しようとしない根拠は？」】TST を撃つ点 spin_clears[3] を 2.46→12
+# (TSD の 8 より上。ふだんの重みだけ)。CC2 相手・TD の開幕(種1001、1000局)57.3→59.4%、開幕C4W(500局)28.6→28.6%、テトリス 2.29→2.36・
+# TST 1.03→1.04(TST はほぼテンプレの中だけ)。トの字の癖(11/13)は戻っていない。記録は records/tst_reward/notes.md
+# 【2026-11-23・ユーザー「十分に余裕があるのに限界まで積み込まない傾向が見られた」】c4w_garbage_dig_free = true(ふだんの重みだけ):
+# せり上がりの上限(c4w_max_garbage = 7)で数えるおじゃまから、中あけの下で掘って REN にできる行(穴が中央4列で上から続く行)を除く。
+# 実機で C4W を撃った19回中15回がこの上限で切れ、撃つ時のおじゃまの穴はすべて中央4列だった。CC2 相手・TD の開幕(種1001、1000局)
+# 59.8→62.6%、開幕C4W(run16+seed3、500局)27.8→28.6%、最大REN 6.39→6.59。記録は records/c4w_dig_free/notes.md
+# 【2026-11-22・ユーザー「せり上がりの穴のうち最も近いところの段の列を高く積んでいつまでも掘ることができないでいる」】
+# garbage_hole_cover = -3(中あけがある時、左右の壁の列にある一番近いおじゃまの穴の上のブロック1つあたり。ふだんの重みだけ)。
+# 実機で長くふさがった穴の多くは C4W の壁の下だった。CC2 相手・TD の開幕(種1001、1000局): 0 → -3 で 57.0→59.4%(誤差の内)、
+# 開幕C4W(run16+seed3、500局)は 27.4→27.4%。どの盤面でも数える版は CC2 相手 +5点だったが、TSD の溝のテストが落ちたので入れない。
+# 記録は records/hole_cover/notes.md
+# 【2026-11-18・ユーザー「CC2相手に開幕C4W以外において勝率を上げる学習をしたい」「左右どちらかを3列高く積んで、自分と相手の盤面に
+# 応じてC4Wに移行するか通常の火力構築かを選べるのが勝ちパターン」「テストを守って調整し直す」】片側3列を高く積む点 side_lead を足し(1.0 から)、
+# CC2 相手・既定の開幕で4時間(222回)自動調整した(ふだんの重みだけ。[counter] はそのまま)。TSD の点(spin_clears[2] = 8)は動かさず、
+# 1回ごとに「B2B が切れていても TSD の溝を掘り REN で崩さない」局面を確かめて、崩れる更新は捨てた(tune の --fix・--guard-tsd、24回捨てた)。
+# 経過は records/side3/notes.md、前の重みは records/side3/b2b_before_side3.toml
+# 【2026-11-15・ユーザー「C4Wを積み込む際に穴をあけて積み込むのはやめてください」】c4w_wall_hole = -3(中あけより上の左右の壁の、
+# 上にマスがある空きマス1つあたり)。実戦の盤面から積む間に作った壁の穴 b2b 0.18→0.06・run16 0.34→0.15。CC2 相手(600局ずつ):
+# b2b 55.9→63.8%(種9501)・56.8→55.9%(種9801)、run16 47.2→49.4%、run16 + seed3 73.5→77.3%(種9001)
+# 【2026-11-15・ユーザー「中盤のC4W積み上げ高さが足りておらず中途半端な火力になっている」「上限を16段に上げる」】c4w_max_height を
+# 14→16 にした(ふだんの重みと [counter])。CC2 との実戦で、おじゃま3〜6行の上の C4W が中あけ約6行で評価が切れて撃っていた
+# (C4W の REN 47回のうち40回が上限で撃った。debug_log_20261115_153547 など)。前の重みは records/c4w_height/b2b_before_16.toml
 # 【2026-11-14・ユーザー「C4Wの条件をせりあがり6段以下としたい」】c4w_max_garbage を 8→7 にした(下から続くおじゃまの行 + 予告が
 # 6段以下の時だけ C4W を目指す)。前の重みは records/c4w_garbage/b2b_before_g7.toml
 # 【2026-11-14・ユーザー「せり上がりが8段以上でC4Wを目指すのはやめてほしい」】c4w_max_garbage = 8(盤面の下から続くおじゃまの
@@ -56,85 +82,100 @@
 # soft_drop_non_spin も調整した。第2回・第3回の候補は勝ち越せず採らなかった
 # 対 run15(新しい種): 同じ開幕 no_c4w 50.8%(2000局)・random 54.5% / C4W 相手 24.7%(run15 は 19.3%)/
 # C4W 側 85.6%(run15 は 79.4%)/ 対 CC2 64.2%(run15 は 62.8%)。ソフトドロップの手 5.7%→4.9%
-cell_coveredness = -0.5550093452135721
+cell_coveredness = -0.6226704120635986
 max_cell_covered_height = 6
-holes = -1.5337483286857605
-row_transitions = -2.0199747681617737
-height = 0.2788749982913335
-height_upper_half = -2.0681150356928506
-height_upper_quarter = -5.507675329844157
-tetris_well_depth = 1.0
-tslot = [-0.2126183658838272, 1.419977605342865, 5.16987411181132, 2.5865414142608643]
-has_back_to_back = 0.7592986822128296
-wasted_t = -0.752738376458486
+holes = -1.68635094165802
+row_transitions = -2.1588220596313477
+height = 0.29402098059654236
+height_upper_half = -2.192775011062622
+height_upper_quarter = -4.953636169433594
+tetris_well_depth = 1.0089609622955322
+tslot = [-0.19920873641967773, 1.3029767274856567, 5.848911762237549, 2.013192653656006]
+has_back_to_back = 0.7763521075248718
+wasted_t = -0.6902828812599182
 softdrop = -0.20000000298023224
-normal_clears = [0.0, -2.0, -1.5, -2.7227495511372886, 3.154603282610575]
-mini_spin_clears = [0.0, 1.7758880654970806, 0.16438747445742288]
-spin_clears = [0.0, 0.37776772181193036, 8.0, 2.486388683319092]
-back_to_back_clear = 1.3604657649993896
+normal_clears = [0.0, -2.760908365249634, -1.5757546424865723, -2.7648260593414307, 3.143186569213867]
+mini_spin_clears = [0.0, 2.1332273483276367, 0.1662234365940094]
+spin_clears = [0.0, 0.46224722266197205, 8.0, 12.0]
+back_to_back_clear = 1.362684965133667
 back_to_back_broken = -8.0
-combo_attack = 1.8003652095794678
-perfect_clear = 19.77515983581543
+combo_attack = 1.8641843795776367
+perfect_clear = 19.309038162231445
 perfect_clear_override = true
 soft_drop_section = -0.5
 mid_air_stop = -1.5
-pending_garbage = 0.1472957357764244
-overflow = -8.3968137105306
-attack_sent = 0.0171289867721498
-attack_sent_danger = 2.62565024693807
-lethal = 1.9369163711865742
-threat_overflow = -1.129205862681071
-center_well_rows = 0.8663766384124756
-center_well_side_diff = 0.3894573748111725
-air_tsd_slot = 13.21536668141683
+pending_garbage = 0.15461860597133636
+overflow = -9.026500701904297
+attack_sent = 0.16396328806877136
+attack_sent_danger = 3.4201886653900146
+lethal = 2.272287368774414
+threat_overflow = -1.1472206115722656
+center_well_rows = 0.6776816844940186
+center_well_side_diff = 0.4296572208404541
+air_tsd_slot = 15.31714153289795
 spawn_margin = 1
-ren_cut = -5.0
-ren_threat_overflow = -0.009129096753895283
+ren_cut = -5.227417945861816
+ren_threat_overflow = 0.0941108837723732
 pivot_opening_rows = 2
 c4w_response = 0
-tsd_stock = 0.0
-tsd_low_fire = 0.0
-tsd_counter = 0.01004286715760827
+tsd_stock = 0.028342362493276596
+tsd_low_fire = -0.015681659802794456
+tsd_counter = -0.05458827316761017
 tsd_hold_height = 8
-center_well_seed = 6.732053279876709
-ren_potential = 1.7004081010818481
-tsd_slot_any = 0.3813137263059616
-pc_chance = -0.011281501210760325
+center_well_seed = 4.955195426940918
+ren_potential = 1.4689106941223145
+tsd_slot_any = 0.3376481533050537
+pc_chance = -0.10837636142969131
 tetris_tsd_flex = 0.0
 after_pc_seed = false
 after_pc_no_rival = false
 td_attacked_well = false
 td_attacked_clears = 1
-soft_drop_rows = -0.11944861834247907
-soft_drop_non_spin = -3.7131760915120444
-input_keys = -0.050654519349336624
-tst_slot = 0.5
-c_spin = 0.0
+soft_drop_rows = -0.15770593285560608
+soft_drop_non_spin = -4.554924488067627
+input_keys = -0.14871728420257568
+tst_slot = 0.45258304476737976
+c_spin = -0.000560673710424453
+c_spin_roof = 3.0
 template_piece = 8.0
 opening_tsd = 12.0
 template_bonus_only = false
 tst_slot_low = 0.0
 garbage_hole_overstack = -1.5
-rival_ren = 0.3933930993080139
-rival_deficit = -0.051218707114458084
-rival_early_fire = 0.0027374604251235723
+garbage_hole_cover = -3.0
+rival_ren = 0.4544169306755066
+rival_deficit = -0.07473436743021011
+rival_early_fire = -0.02000470831990242
 rival_fire_height = 15
-rush_attack = 1.0205687284469604
+rush_attack = 0.999009907245636
 c4w_spawn_danger = false
-rush_pressure = -0.02616266223291556
-rush_lethal = -0.014150747486079732
-rush_height = -0.020774368817607563
-rush_ren_overflow = -0.003678954982509216
-rush_finish = -0.03055033211906751
-c4w_max_height = 14
+rush_pressure = 0.026007268577814102
+rush_lethal = 0.08397313207387924
+rush_height = 0.03634262457489967
+rush_ren_overflow = -0.05500812828540802
+rush_finish = -0.11779191344976425
+c4w_max_height = 16
 after_pc_vs_c4w_plain = true
 rival_ren_gap = 5
 td_pc_check = true
 low_clear = -1.5
 low_clear_height = 8
 c4w_max_garbage = 7
+c4w_garbage_dig_free = true
 
+c4w_wall_hole = -3.0771291255950928
+cancel_danger = false
+garbage_height_no_bonus = false
+low_single = 0.0
+low_single_height = 0
+counter_fire_min = 0
+counter_fire_early = 0.0
+side_lead = 0.9436199069023132
+side_lead_cap = 0
+counter_cancel = 0.05489947274327278
+counter_sent = -0.02502613142132759
 [counter]
+c4w_wall_hole = -3.0
 cell_coveredness = -0.5550093452135721
 max_cell_covered_height = 6
 holes = -1.5337483286857605
@@ -189,6 +230,7 @@ soft_drop_non_spin = -3.7131760915120444
 input_keys = -0.050654519349336624
 tst_slot = 0.5
 c_spin = 0.0
+c_spin_roof = 3.0
 template_piece = 8.0
 opening_tsd = 12.0
 template_bonus_only = false
@@ -207,7 +249,7 @@ rush_ren_overflow = -0.003678954982509216
 rush_finish = -0.03055033211906751
 counter_cancel = 1.5
 counter_sent = -0.3
-c4w_max_height = 14
+c4w_max_height = 16
 after_pc_vs_c4w_plain = true
 rival_ren_gap = 5
 c4w_max_garbage = 7

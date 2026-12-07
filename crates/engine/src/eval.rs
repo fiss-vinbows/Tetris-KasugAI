@@ -104,6 +104,16 @@ pub struct Weights {
     /// 中あけが残っている(`shape::ren_rows` の見積もりが2行以上)のに、続いていた REN を消さない手で切った
     /// (2026-11-07。少しだけ消して積み直すのを減らす)
     pub ren_cut: f32,
+    /// `ren_cut` を、追撃が来そうな時だけ効かせる(`ren_pressure`)。
+    /// 【2026-12-02・ユーザー「相手の攻撃が来たとき相殺をするのはいいけれどそのまま REN を続ける癖がある。相手の追撃が来ない
+    /// 場合は組みなおす。すぐ来る見込みがある場合は現状にするか C4W をやめて通常形に戻す」】実機(12/01、Rydia 対 CC2)で、
+    /// 予告があって始めた REN 72回のうち50回は、打ち消しきった後も2手以上続けていた。`ren_cut` が予告の有無にかかわらず
+    /// REN を切る手を減点していたため
+    #[serde(default)]
+    pub ren_cut_calm: bool,
+    /// `ren_cut_calm` で「追撃が来そう」とみなす、相手が次に撃てる攻撃の見積もり(`opponent_threat`)の行数(0 なら 4)
+    #[serde(default)]
+    pub ren_cut_threat: u32,
     /// 自分の高さ + 相手の C4W の火力が天井を超えた1行あたり(2026-11-07。相手の貯めた REN を受け切れる高さに保つ)
     pub ren_threat_overflow: f32,
     /// 序盤の作戦の途中でも、相手の C4W の行数がこの値以上なら序盤を切り上げる(0 なら切り上げない)
@@ -192,6 +202,20 @@ pub struct Weights {
     /// C-spin(TST の溝に T を入れて3行消した後に TSD の溝ができる形)1つあたり(1つまで)。
     /// 名前の由来(鎹を逆向きにした形)どおり、TST → TSD を組む形を積極的に目指させる
     pub c_spin: f32,
+    /// インペリアルクロス(十字の穴に T を下向きに入れて TSD。`shape::imperial_crosses`)がある盤面
+    /// 【2026-12-02・ユーザー「TST の多用や STSD、インペリアルクロスなどを試すことで新たな発見があるかもしれない」】対戦学習室の実験用
+    #[serde(default)]
+    pub imperial_cross: f32,
+    /// 穴・被さり・行の切り替わりを、TST の溝と十字の穴(T を回して入れられるもの)に T を置いた盤面で数える(`shape::fill_spin_slots`)。
+    /// 溝の出っ張りは屋根の下の空きなので穴として減点され、溝を作る手が損になっていた(TST の点を上げても中盤に組みにいかない)。
+    /// 【2026-12-03・ユーザー「組みにいく仕組みから」】
+    #[serde(default)]
+    pub slot_relief: bool,
+    /// 屋根まで置いた C-spin の骨組み(あとは上から埋めるだけで TST → TSD が入る形。`shape::c_spin_roof`)がある盤面。
+    /// 0 でなければ、骨組みの T を入れる空き(屋根の下)を穴として数えない。
+    /// 【2026-12-07・ユーザー「TST→TSD の C-Spin まで読めるようにして。屋根を作る読みだけを入れた方がいいかもしれません」】
+    #[serde(default)]
+    pub c_spin_roof: f32,
 
     // ---- 序盤(2026-11-01。opening.rs) ----
     /// 序盤にテンプレを選んだとき、図どおりの手(図のマスへ図と同じミノを置く)1手あたり。
@@ -212,6 +236,22 @@ pub struct Weights {
     /// 穴がある列を高く積まないで。運が良ければせり上がった部分から REN がつながる」】
     #[serde(default)]
     pub garbage_hole_overstack: f32,
+    /// 中あけがある時、左右の壁の列にある一番近いおじゃまの穴の上のブロック1つあたり(`shape::garbage_hole_cover`。序盤の間は使わない)。
+    /// 【2026-11-22・ユーザー「せり上がりの穴のうち最も近いところの段の列を高く積んでいつまでも掘ることができない」】
+    #[serde(default)]
+    pub garbage_hole_cover: f32,
+    /// 中あけの一番下の行より上で、左右の壁の、上にマスがある空きマス1つあたり(`shape::c4w_wall_holes`)。
+    /// 【2026-11-15・ユーザー「C4Wを積み込む際に穴をあけて積み込むのはやめてください」】
+    #[serde(default)]
+    pub c4w_wall_hole: f32,
+    /// 左右どちらかの3列を、ほかの7列より高く積んだ1段あたり(`shape::side_lead`。`side_lead_cap` 段まで)。C4W を使える時で、
+    /// まだ中あけが無い時だけ。【2026-11-15・ユーザー「左右どちらかを3列高く積んで、自分と相手の盤面に応じて C4W に移行するか
+    /// 通常の火力構築かを選べるのが勝ちパターン」】
+    #[serde(default)]
+    pub side_lead: f32,
+    /// `side_lead` を数える上限の段数(0 なら 3)
+    #[serde(default)]
+    pub side_lead_cap: u32,
     /// 盤面の高さ(せり上がり・予告を含む)がこれを超えたら、中あけ(C4W)の評価を使わない。0 なら制限しない。
     /// 【2026-11-14・ユーザー「C4Wを積み込む際、高いところで出っ張りを作ったせいで負けになっている」「高い時はC4Wを組まない」】
     /// 15〜16段まで積んだ C4W の壁の上や井戸の端に出っ張りを作り、攻撃で押し上げられて負けていた(debug_log_20261114_150809 の1P)
@@ -221,6 +261,10 @@ pub struct Weights {
     /// 使わない。0 なら制限しない。【2026-11-14・ユーザー「せり上がりが8段以上でC4Wを目指すのはやめてほしい」】
     #[serde(default)]
     pub c4w_max_garbage: u32,
+    /// true なら、`c4w_max_garbage` で数えるおじゃまから、上から掘って REN にできる行(穴が中央4列で上から続く行)を除く
+    /// (`shape::garbage_rows_walled`)。【2026-11-23・ユーザー「十分に余裕があるのに限界まで積み込まない」】
+    #[serde(default)]
+    pub c4w_garbage_dig_free: bool,
 
     // ---- 作戦層(2026-11-03。strategy.rs。全自動で相手の情報があるときだけ効く。既定値は0) ----
     /// 「C4W で対抗」のとき、貯めた REN の火力1行あたりに足す点
@@ -379,6 +423,8 @@ impl Default for Weights {
             air_tsd_slot: 0.0,
             spawn_margin: 0,
             ren_cut: 0.0,
+            ren_cut_calm: false,
+            ren_cut_threat: 0,
             ren_threat_overflow: 0.0,
             pivot_opening_rows: 0,
             c4w_response: 0,
@@ -408,13 +454,21 @@ impl Default for Weights {
             input_keys: 0.0,
             tst_slot: 0.0,
             c_spin: 0.0,
+            imperial_cross: 0.0,
+            slot_relief: false,
+            c_spin_roof: 0.0,
             template_piece: 8.0,
             opening_tsd: 12.0,
             template_bonus_only: false,
             tst_slot_low: 0.0,
             garbage_hole_overstack: -1.5,
+            garbage_hole_cover: 0.0,
+            c4w_wall_hole: 0.0,
+            side_lead: 0.0,
+            side_lead_cap: 0,
             c4w_max_height: 0,
             c4w_max_garbage: 0,
+            c4w_garbage_dig_free: false,
             rival_ren: 0.0,
             rival_deficit: 0.0,
             rival_early_fire: 0.0,
@@ -458,6 +512,10 @@ pub fn reward(w: &Weights, rules: &Rules, mv: &Move, result: &ClearResult) -> f3
             r += w.combo_attack * rules.combo_attack(result.ren) as f32;
         }
     }
+    // TST を撃つと C-spin の骨組みの点(`c_spin_roof`)が消えるので、その分を返す(組んだ骨組みを撃たずに抱えないように)
+    if result.spin == Spin::Full && result.lines == 3 {
+        r += w.c_spin_roof;
+    }
     if mv.placement.location.piece == Piece::T && (result.lines < 2 || result.spin != Spin::Full) {
         r += w.wasted_t;
     }
@@ -496,8 +554,17 @@ pub fn evaluate(w: &Weights, rules: &Rules, board: &Board, back_to_back: bool, c
     // 【2026-11-14・ユーザー「高い時はC4Wを組まない」】盤面が高い時(c4w_max_height を超えた時)も組まない
     let too_high = w.c4w_max_height > 0 && board.max_height() + garbage.extra_height > w.c4w_max_height;
     // 【2026-11-14・ユーザー「せり上がりが8段以上でC4Wを目指すのはやめてほしい」】おじゃまが多くせり上がった時も組まない
-    let too_high = too_high || (w.c4w_max_garbage > 0 && shape::garbage_rows(board) + garbage.extra_height >= w.c4w_max_garbage);
+    let garbage_rows = if w.c4w_garbage_dig_free { shape::garbage_rows_walled(board) } else { shape::garbage_rows(board) };
+    let too_high = too_high || (w.c4w_max_garbage > 0 && garbage_rows + garbage.extra_height >= w.c4w_max_garbage);
+    // 壁の穴は、高さやおじゃまの上限で C4W の評価を切った後も減点する(高い盤面で撃つ REN が壁の欠けで切れないように)
+    if w.c4w_wall_hole != 0.0 && !ctx.opening && !ctx.no_c4w && !ctx.strategy.avoids_c4w() {
+        e += w.c4w_wall_hole * shape::c4w_wall_holes(board) as f32;
+    }
     if !ctx.opening && !ctx.no_c4w && !ctx.strategy.avoids_c4w() && !too_high {
+        if w.side_lead != 0.0 && shape::center_well_rows_connected(board) == 0 {
+            let cap = if w.side_lead_cap == 0 { 3 } else { w.side_lead_cap };
+            e += w.side_lead * shape::side_lead(board).min(cap) as f32;
+        }
         e += center_well_value(w, rules, board, ctx);
         if ctx.strategy == Strategy::C4WRival && w.rival_ren != 0.0 {
             e += w.rival_ren * ren_potential(rules, board, ctx.consecutive_clears) as f32;
@@ -505,6 +572,9 @@ pub fn evaluate(w: &Weights, rules: &Rules, board: &Board, back_to_back: bool, c
         if ctx.strategy == Strategy::C4WRival && w.rival_deficit != 0.0 {
             e += w.rival_deficit * ctx.opponent_rows.saturating_sub(shape::ren_rows(board)) as f32;
         }
+    }
+    if w.garbage_hole_cover != 0.0 && !ctx.opening {
+        e += w.garbage_hole_cover * shape::garbage_hole_cover(board) as f32;
     }
     if w.pc_chance != 0.0 && shape::pc_possible(board) {
         e += w.pc_chance;
@@ -517,6 +587,9 @@ pub fn evaluate(w: &Weights, rules: &Rules, board: &Board, back_to_back: bool, c
     }
     if w.c_spin != 0.0 {
         e += w.c_spin * shape::c_spins(board).min(1) as f32;
+    }
+    if w.imperial_cross != 0.0 {
+        e += w.imperial_cross * shape::imperial_crosses(board).min(1) as f32;
     }
     if w.tsd_stock != 0.0 {
         e += w.tsd_stock * tsd_chain(board).saturating_sub(1) as f32;
@@ -536,10 +609,22 @@ pub fn evaluate(w: &Weights, rules: &Rules, board: &Board, back_to_back: bool, c
         }
     }
 
-    // 穴と、穴の上に被さったマス
+    // 穴と、穴の上に被さったマス(slot_relief なら、回して入れられる溝に T を置いた盤面で数える)
+    let mut relieved = if w.slot_relief { shape::fill_spin_slots(board, rules.spawn()) } else { *board };
+    // C-spin の骨組みの点と、屋根の下の T の空きを穴として数えない盤面
+    if w.c_spin_roof != 0.0 {
+        if let Some(roof) = shape::c_spin_roof(board, rules.spawn()) {
+            e += w.c_spin_roof;
+            for (x, y) in roof.open {
+                if board.column_height(x as usize) as i8 > y + 1 {
+                    relieved.cols[x as usize] |= 1 << y;
+                }
+            }
+        }
+    }
     let mut holes = 0;
     let mut coveredness = 0;
-    for &c in &board.cols {
+    for &c in &relieved.cols {
         let height = 64 - c.leading_zeros();
         let mut h = !c & ((1u64 << height) - 1);
         holes += h.count_ones();
@@ -581,8 +666,8 @@ pub fn evaluate(w: &Weights, rules: &Rules, board: &Board, back_to_back: bool, c
 
     // 行方向の切り替わり(左右の壁は埋まり扱い)
     let full = (1u64 << tetrisai_core::board::HEIGHT) - 1;
-    let mut transitions = (full ^ board.cols[0]).count_ones() + (full ^ board.cols[WIDTH - 1]).count_ones();
-    for pair in board.cols.windows(2) {
+    let mut transitions = (full ^ relieved.cols[0]).count_ones() + (full ^ relieved.cols[WIDTH - 1]).count_ones();
+    for pair in relieved.cols.windows(2) {
         transitions += (pair[0] ^ pair[1]).count_ones();
     }
     e += w.row_transitions * transitions as f32;
@@ -695,11 +780,19 @@ pub fn tsd_chain(board: &Board) -> u32 {
 }
 
 /// 中あけが残っている(`shape::ren_rows` の見積もりが2行以上)のに REN を切った手の点。`prior` はこの手の前に続いていた消去の回数、`board` は置いた後の盤面。
-pub fn ren_cut_value(w: &Weights, prior: u32, lines: u32, board: &Board) -> f32 {
-    if w.ren_cut == 0.0 || prior == 0 || lines > 0 || shape::ren_rows(board) < 2 {
+/// `pressure` は追撃が来そうか(`ren_pressure`)。`ren_cut_calm` なら、追撃が来そうな時だけ減点する。
+pub fn ren_cut_value(w: &Weights, prior: u32, lines: u32, board: &Board, pressure: bool) -> f32 {
+    if w.ren_cut == 0.0 || prior == 0 || lines > 0 || shape::ren_rows(board) < 2 || (w.ren_cut_calm && !pressure) {
         return 0.0;
     }
     w.ren_cut
+}
+
+/// 追撃が来そうか(`ren_cut_calm` で使う)。`pending` はこの手を置く前に残っている予告(まだ打ち消していない行数)。
+/// 予告が残っている・相手が次に撃てる攻撃の見積もりが `ren_cut_threat` 行(0 なら 4)以上・相手が REN の途中(`opponent_cancel`)。
+pub fn ren_pressure(w: &Weights, pending: u32, battle: &BattleContext) -> bool {
+    let threat = if w.ren_cut_threat == 0 { 4 } else { w.ren_cut_threat };
+    pending > 0 || battle.opponent_threat >= threat || battle.opponent_cancel > 0
 }
 
 /// 中あけに貯めた REN の火力(行数)。今の REN(`consecutive_clears` 回続けて消した)の続きから、
@@ -819,6 +912,24 @@ mod tests {
 
     fn rules() -> Rules {
         Rules::ppt2()
+    }
+
+    #[test]
+    fn ren_cut_calmなら追撃が来そうな時だけrenを切る手を減点する() {
+        // 中あけが6行残った盤面(左右3列ずつ埋まり、中央4列が空いている)
+        let well = Board::from_rows(&["###....###"; 6]);
+        let calm = BattleContext::default();
+        let mut w = Weights { ren_cut: -4.0, ..Weights::default() };
+        assert_eq!(ren_cut_value(&w, 3, 0, &well, ren_pressure(&w, 0, &calm)), -4.0, "ren_cut_calm でなければ今までどおり");
+        w.ren_cut_calm = true;
+        assert_eq!(ren_cut_value(&w, 3, 0, &well, ren_pressure(&w, 0, &calm)), 0.0, "打ち消しきって追撃も来そうにない");
+        assert_eq!(ren_cut_value(&w, 3, 0, &well, ren_pressure(&w, 2, &calm)), -4.0, "予告が残っている");
+        let threat = BattleContext { opponent_threat: 4, ..BattleContext::default() };
+        assert_eq!(ren_cut_value(&w, 3, 0, &well, ren_pressure(&w, 0, &threat)), -4.0, "相手が次に4行撃てる");
+        let small = BattleContext { opponent_threat: 2, ..BattleContext::default() };
+        assert_eq!(ren_cut_value(&w, 3, 0, &well, ren_pressure(&w, 0, &small)), 0.0, "相手の次の攻撃が小さい");
+        let ren = BattleContext { opponent_cancel: 1, ..BattleContext::default() };
+        assert_eq!(ren_cut_value(&w, 3, 0, &well, ren_pressure(&w, 0, &ren)), -4.0, "相手が REN の途中");
     }
 
     #[test]
@@ -968,6 +1079,27 @@ tsd_stock = 1.0
                 > evaluate(&wg, &rules, &Board::from_rows(&plain_garbage), false, &ctx0),
             "7段なら加点する"
         );
+        // 【2026-11-23】c4w_garbage_dig_free なら、中あけの下で掘って REN にできる行(穴が中央4列)は数えない
+        let dig = Weights { c4w_garbage_dig_free: true, ..wg.clone() };
+        let mut deep_well = vec!["###....###"; 4];
+        deep_well.extend(vec!["####.#####"; 8]);
+        let mut deep_plain = vec!["###...####"; 4];
+        deep_plain.extend(vec!["####.#####"; 8]);
+        assert!(
+            evaluate(&dig, &rules, &Board::from_rows(&deep_well), false, &ctx0)
+                > evaluate(&dig, &rules, &Board::from_rows(&deep_plain), false, &ctx0),
+            "掘れるおじゃまの8段は数えないので加点する"
+        );
+        // 壁の列に穴があるおじゃまは数える
+        let mut walled_well = vec!["###....###"; 4];
+        walled_well.extend(vec!["#.########"; 8]);
+        let mut walled_plain = vec!["###...####"; 4];
+        walled_plain.extend(vec!["#.########"; 8]);
+        assert_eq!(
+            evaluate(&dig, &rules, &Board::from_rows(&walled_well), false, &ctx0),
+            evaluate(&dig, &rules, &Board::from_rows(&walled_plain), false, &ctx0),
+            "壁の列に穴があるおじゃま8段は数える"
+        );
         // 0 なら今までどおり制限しない
         let free = Weights { c4w_max_height: 0, ..w.clone() };
         let ctx = EvalContext::default();
@@ -1006,6 +1138,22 @@ tsd_stock = 1.0
         // TST の溝だけ(TST の後に TSD が続かない)なら +2
         let tst_only = Board::from_rows(&["####.#####", "####..####", "####.#####"]);
         assert!((gain(&tst_only) - 2.0).abs() < 1e-4, "{}", gain(&tst_only));
+    }
+
+    #[test]
+    fn slot_reliefなら回して入れられる溝の穴を減点しない() {
+        let base = Weights::default();
+        let relief = Weights { slot_relief: true, ..Weights::default() };
+        let ctx = EvalContext::default();
+        let gain = |b: &Board| evaluate(&relief, &rules(), b, false, &ctx) - evaluate(&base, &rules(), b, false, &ctx);
+        // C-spin の形: TST の溝は回して入れられるので、出っ張りの穴の減点が無くなる
+        let c_spin = Board::from_rows(&[
+            "##........", "##..#..#..", "####...###", "####.#####", "####..####", "####.#####", "#####.####",
+        ]);
+        assert!(gain(&c_spin) > 0.0, "{}", gain(&c_spin));
+        // T が届かない溝(屋根の上を覆った形)は、そのまま減点する
+        let lid = Board::from_rows(&["##########", "..........", "####.#####", "####..####", "####.#####"]);
+        assert_eq!(gain(&lid), 0.0);
     }
 
     #[test]
@@ -1180,10 +1328,10 @@ tsd_stock = 1.0
         // REN が続いていて、消さず、中あけが2行以上残る時だけ減点する
         let w = Weights { ren_cut: -20.0, ..Weights::default() };
         let well = Board::from_rows(&["###....###", "###....###", "###.######"]);
-        assert_eq!(ren_cut_value(&w, 2, 0, &well), -20.0);
-        assert_eq!(ren_cut_value(&w, 0, 0, &well), 0.0, "REN が無ければ切っていない");
-        assert_eq!(ren_cut_value(&w, 2, 1, &well), 0.0, "消した手は切っていない");
-        assert_eq!(ren_cut_value(&w, 2, 0, &Board::from_rows(&["###.######"])), 0.0, "中あけが残っていなければ自然な終わり");
+        assert_eq!(ren_cut_value(&w, 2, 0, &well, false), -20.0);
+        assert_eq!(ren_cut_value(&w, 0, 0, &well, false), 0.0, "REN が無ければ切っていない");
+        assert_eq!(ren_cut_value(&w, 2, 1, &well, false), 0.0, "消した手は切っていない");
+        assert_eq!(ren_cut_value(&w, 2, 0, &Board::from_rows(&["###.######"]), false), 0.0, "中あけが残っていなければ自然な終わり");
     }
 
     #[test]

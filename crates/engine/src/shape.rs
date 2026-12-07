@@ -2,8 +2,11 @@
 //!
 //! どれも行ごとの「空きマスの並び」(10ビット)だけで判定するので速い(評価関数の中で毎回呼べる)。
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use tetrisai_core::board::WIDTH;
-use tetrisai_core::{Board, Piece, PieceLocation, Rotation};
+use tetrisai_core::{generate, Board, Piece, PieceLocation, Rotation, Spawn, Spin};
 
 const ROW_FULL: u16 = (1 << WIDTH) - 1;
 /// 中あけ4列(左から4〜7列目、x=3〜6)
@@ -90,6 +93,251 @@ pub fn c_spins(board: &Board) -> usize {
             after.clear_full_lines() == 3 && !tsd_slots(&after).is_empty()
         })
         .count()
+}
+
+/// C-spin の骨組み(屋根まで置いてあり、あとは上から埋めるだけで C-spin になる形)。`c_spin_roof` が返す。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CSpinRoof {
+    /// まだ埋まっていない、埋めるべきマスの数(0 なら C-spin が完成している)
+    pub missing: u32,
+    /// T を入れるために空けておくマス (x, y)(TSD の底・TST の T の4マス・入口の3マス)
+    pub open: [(i8, i8); 8],
+}
+
+/// 骨組みの残りのマスを埋めるのに使ってよいミノの数(これより多く要る骨組みは数えない)
+const C_SPIN_FILL_PIECES: u32 = 3;
+
+/// 屋根を置いた C-spin の骨組みを探し、残りのマスが一番少ないものを返す。
+///
+/// 【2026-12-07・ユーザー「TST→TSD の C-Spin まで読めるようにして。屋根の部分だけを作ってしまえばあとは埋めるだけなので
+/// それは人間でもできます。屋根を作る読みだけを入れた方がいいかもしれません」】C-spin の完成形(`c_spins`)は
+/// 5〜6手先までの探索では組み上がらず、屋根を置くと溝が穴として減点されるので、屋根を置く手が選ばれなかった。
+///
+/// 形(出っ張りが右、dx=+1 の時。左右反転も見る。y は TST の T の中心の行):
+/// - 空けておくマス: TSD の底 (x+1, y−2)・TST の T (x, y−1)(x, y)(x+1, y)(x, y+1)・入口 (x, y+2)(x+1, y+2)(x+2, y+2)
+/// - 屋根: (x, y+3) か (x+2, y+3) が埋まっている(TST の後に入口の行が落ちて TSD の溝になった時の T の肩の上)
+/// - y−2〜y+2 の5行のそれ以外のマスは、埋まっているか、`C_SPIN_FILL_PIECES` 個までのミノで実際に埋められる
+///   (真上から落とす置き方だけで、空けておくマスを使わずに。出っ張りの上のマスのように、上が空いていても埋められない所がある)
+///
+/// 埋めた後の盤面で、TST と その後の TSD の両方に T を回して入れられることも確かめる。
+/// 評価の中で何度も同じ盤面を調べるので、結果をスレッドごとに覚えておく。
+pub fn c_spin_roof(board: &Board, spawn: Spawn) -> Option<CSpinRoof> {
+    // 屋根の下は必ず被さり(真上が埋まった空きマス)なので、被さりから候補を探す。候補が無ければ覚えずに返す
+    // (ほとんどの盤面はここで終わる。全部の盤面を覚えると、評価が約2倍に遅くなった)
+    let candidates = c_spin_candidates(board);
+    if candidates.is_empty() {
+        return None;
+    }
+    thread_local! {
+        static MEMO: RefCell<HashMap<Board, Option<CSpinRoof>>> = RefCell::new(HashMap::new());
+    }
+    if let Some(r) = MEMO.with(|m| m.borrow().get(board).copied()) {
+        return r;
+    }
+    let r = find_c_spin_roof(board, spawn, &candidates);
+    MEMO.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.len() >= 1 << 15 {
+            m.clear();
+        }
+        m.insert(*board, r);
+    });
+    r
+}
+
+/// 骨組みの候補 (x, y, dx, 空けておくマス)。屋根 (x, y+3) か (x+2dx, y+3) の下の被さりから作り、空けておくマスが空いているものだけ。
+fn c_spin_candidates(board: &Board) -> Vec<(i8, i8, i8, [(i8, i8); 8])> {
+    let filled = |x: i8, y: i8| x < 0 || x >= WIDTH as i8 || y < 0 || board.occupied((x, y));
+    let mut out = Vec::new();
+    for (c, &col) in board.cols.iter().enumerate() {
+        // 真上が埋まった空きマス(y+2 の行)
+        let mut overhang = !col & (col >> 1);
+        while overhang != 0 {
+            let entry = overhang.trailing_zeros() as i8;
+            overhang &= overhang - 1;
+            let y = entry - 2;
+            if y < 2 {
+                continue;
+            }
+            let c = c as i8;
+            for (x, dx) in [(c, 1i8), (c, -1), (c - 2, 1), (c + 2, -1)] {
+                if !(0..WIDTH as i8).contains(&x) || !(0..WIDTH as i8).contains(&(x + 2 * dx)) {
+                    continue;
+                }
+                let open = [
+                    (x + dx, y - 2),
+                    (x, y - 1),
+                    (x, y),
+                    (x + dx, y),
+                    (x, y + 1),
+                    (x, y + 2),
+                    (x + dx, y + 2),
+                    (x + 2 * dx, y + 2),
+                ];
+                if open.iter().any(|&(cx, cy)| filled(cx, cy)) || out.iter().any(|o: &(i8, i8, i8, _)| (o.0, o.1, o.2) == (x, y, dx)) {
+                    continue;
+                }
+                out.push((x, y, dx, open));
+            }
+        }
+    }
+    out
+}
+
+fn find_c_spin_roof(board: &Board, spawn: Spawn, candidates: &[(i8, i8, i8, [(i8, i8); 8])]) -> Option<CSpinRoof> {
+    let filled = |x: i8, y: i8| x < 0 || x >= WIDTH as i8 || y < 0 || board.occupied((x, y));
+    let mut best: Option<CSpinRoof> = None;
+    for &(x, y, dx, open) in candidates {
+        // 残りのマス(上に被さっているものがあれば埋められない)
+        let mut targets = Vec::new();
+        let mut ok = true;
+        'rows: for cy in y - 2..=y + 2 {
+            for cx in 0..WIDTH as i8 {
+                if open.contains(&(cx, cy)) || filled(cx, cy) {
+                    continue;
+                }
+                if board.column_height(cx as usize) as i8 > cy + 1 {
+                    ok = false;
+                    break 'rows;
+                }
+                targets.push((cx, cy));
+            }
+        }
+        let missing = targets.len() as u32;
+        if !ok || missing > 4 * C_SPIN_FILL_PIECES || best.is_some_and(|b| b.missing <= missing) {
+            continue;
+        }
+        // 入口の3列の、5行より上は使わない(T の通り道)
+        let lane = (x.min(x + 2 * dx), x.max(x + 2 * dx));
+        let Some(done) = fill_cells(board, &targets, y + 2, lane, C_SPIN_FILL_PIECES) else { continue };
+        // 埋めた後に TST → TSD が入るか
+        let rotation = if dx == 1 { Rotation::East } else { Rotation::West };
+        let tst = PieceLocation::new(Piece::T, rotation, x, y);
+        if !spin_reachable(&done, &tst, spawn) {
+            continue;
+        }
+        let mut after = done;
+        after.place(&tst);
+        if after.clear_full_lines() != 3 {
+            continue;
+        }
+        let tsd = PieceLocation::new(Piece::T, Rotation::South, x + dx, y - 1);
+        if !spin_reachable(&after, &tsd, spawn) {
+            continue;
+        }
+        best = Some(CSpinRoof { missing, open });
+    }
+    best
+}
+
+/// targets のマスを、pieces 個までのミノで埋め切った盤面。埋められなければ None。
+/// ミノは targets のマスと、top の行より上(lane の列を除く)にだけ置ける。一番下(同じ高さなら左)のマスを覆う置き方から試す。
+/// 置き方は手の生成(`generate`)を使わず、そのマスを覆う向き・位置を直接作り、真上から落として止まる所(4マスとも上に
+/// 何も無く、それ以上落ちない)だけにする。手の生成を使うと、評価が約2倍に遅くなった。差し込み(横から滑り込ませる置き方)は数えない。
+fn fill_cells(board: &Board, targets: &[(i8, i8)], top: i8, lane: (i8, i8), pieces: u32) -> Option<Board> {
+    let Some(&first) = targets.iter().min_by_key(|&&(x, y)| (y, x)) else { return Some(*board) };
+    if pieces == 0 || targets.len() as u32 > 4 * pieces {
+        return None;
+    }
+    let allowed = |(cx, cy): (i8, i8)| targets.contains(&(cx, cy)) || (cy > top && !(lane.0..=lane.1).contains(&cx));
+    for piece in [Piece::I, Piece::O, Piece::T, Piece::L, Piece::J, Piece::S, Piece::Z] {
+        for rotation in Rotation::ALL {
+            let shape = PieceLocation::new(piece, rotation, 0, 0).cells();
+            for &(ax, ay) in &shape {
+                let loc = PieceLocation::new(piece, rotation, first.0 - ax, first.1 - ay);
+                let cells = loc.cells();
+                if !cells.iter().all(|&(cx, cy)| (0..WIDTH as i8).contains(&cx) && cy >= 0 && allowed((cx, cy))) {
+                    continue;
+                }
+                if !board.fits(&loc) || board.drop_distance(&loc) != 0 {
+                    continue;
+                }
+                // 真上から落とせる(4マスとも、上に埋まったマスが無い)
+                if !cells.iter().all(|&(cx, cy)| board.column_height(cx as usize) as i8 <= cy) {
+                    continue;
+                }
+                let mut next = *board;
+                next.place(&loc);
+                let rest: Vec<(i8, i8)> = targets.iter().copied().filter(|c| !cells.contains(c)).collect();
+                if let Some(done) = fill_cells(&next, &rest, top, lane, pieces - 1) {
+                    return Some(done);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// インペリアルクロス(十字の穴)の数。下から y・y+1・y+2 の3行に、十字の5マス (x,y)・(x-1..=x+1,y+1)・(x,y+2) だけが
+/// 空いた穴があり、T を下向きに入れれば2行消える(y 行は x だけ、y+1 行は十字の3マスだけが空いている)もの。
+/// 十字の上の行 (x,y+3) が空いていて、上から回して入れられること。
+/// 【2026-12-02・ユーザー「インペリアルクロスなどを試すことで新たな発見があるかもしれない」】テトリス堂の図
+/// (通常ルート 2巡目→3巡目 > インペリアルクロス)と、11/23 の調べもの(log_slot_probe の十字)と同じ形。
+pub fn imperial_crosses(board: &Board) -> usize {
+    imperial_cross_slots(board).len()
+}
+
+/// インペリアルクロスの十字に入れる T(下向き、中心は十字の横の行)の置き場所の一覧。
+pub fn imperial_cross_slots(board: &Board) -> Vec<PieceLocation> {
+    let filled = |x: i32, y: i32| x < 0 || x >= 10 || y < 0 || (board.cols[x as usize] >> y) & 1 == 1;
+    // y 行が、xs の列だけ空いて、ほかは埋まっている
+    let only_empty = |y: i32, xs: &[i32]| (0..10).all(|cx| filled(cx, y) != xs.contains(&cx));
+    let top = board.max_height() as i32;
+    let mut slots = Vec::new();
+    for y in 0..top - 2 {
+        for x in 1..9 {
+            if only_empty(y, &[x])
+                && only_empty(y + 1, &[x - 1, x, x + 1])
+                && !filled(x, y + 2)
+                && filled(x - 1, y + 2)
+                && filled(x + 1, y + 2)
+                && !filled(x, y + 3)
+            {
+                slots.push(PieceLocation::new(Piece::T, Rotation::South, x as i8, y as i8 + 1));
+            }
+        }
+    }
+    slots
+}
+
+/// 溝に T を回して入れられるか(手の生成で、その置き場所に Tスピンとして届くか)。
+/// 評価の中で何度も同じ盤面を調べるので、結果をスレッドごとに覚えておく(多くなったら捨てる)。
+fn spin_reachable(board: &Board, loc: &PieceLocation, spawn: Spawn) -> bool {
+    thread_local! {
+        static MEMO: RefCell<HashMap<(Board, PieceLocation), bool>> = RefCell::new(HashMap::new());
+    }
+    MEMO.with(|memo| {
+        if let Some(&r) = memo.borrow().get(&(*board, *loc)) {
+            return r;
+        }
+        let mut want = loc.cells();
+        want.sort_unstable();
+        let r = generate(board, Piece::T, spawn).iter().any(|m| {
+            let mut cells = m.placement.location.cells();
+            cells.sort_unstable();
+            cells == want && m.placement.spin == Spin::Full
+        });
+        let mut memo = memo.borrow_mut();
+        if memo.len() >= 1 << 15 {
+            memo.clear();
+        }
+        memo.insert((*board, *loc), r);
+        r
+    })
+}
+
+/// TST の溝と十字の穴のうち、T を回して入れられるものに T を置いた(行は消さない)盤面。溝が無ければ元の盤面。
+/// 溝の出っ張りや十字の横は屋根の下の空きなので、そのままだと穴として減点され、溝を作る手が損になる
+/// (Rydia で TST の溝は 穴 −2.5・被さり −0.9×段 に対して tst_slot +0.6)。T で埋まる所なので、穴はこの盤面で数える(`slot_relief`)。
+/// 【2026-12-03・ユーザー「組みにいく仕組みから」】TST の点を TSD の2倍にしても中盤に TST を組みにいかなかった原因。
+pub fn fill_spin_slots(board: &Board, spawn: Spawn) -> Board {
+    let mut filled = *board;
+    for loc in tst_slots(board).into_iter().chain(imperial_cross_slots(board)) {
+        if spin_reachable(board, &loc, spawn) {
+            filled.place(&loc);
+        }
+    }
+    filled
 }
 
 /// 中あけの行(左右の3列ずつが埋まり、中央4列がすべて空いている行)の数。REN に使える行の目安。
@@ -185,6 +433,49 @@ pub fn ren_rows(board: &Board) -> u32 {
     }
 }
 
+/// 中あけの種の下で、REN を続けて掘れる行の数(情報パネルの REN の予測に足す)。
+///
+/// 【2026-11-15・ユーザー「情報パネルのC4WのREN予測については掘りRENの領域も予測RENに含めてください」】種の行の下を上から見て、
+/// 空きマスが中央4列だけにある行(中あけの上からミノが届く)を数える。空きマスが左右の壁の列にある行(壁にふさがれて届かない)か、
+/// 埋まりきった行で止める。中あけの行が無ければ 0。
+pub fn c4w_dig_rows(board: &Board) -> u32 {
+    let height = board.max_height();
+    let Some(start) = (0..height).find(|&y| row(board, y) == SIDES) else { return 0 };
+    let (_, seed_rows) = seed_below(board, start);
+    (0..start - seed_rows)
+        .rev()
+        .map(|y| !row(board, y) & ROW_FULL)
+        .take_while(|&empty| empty != 0 && empty & !CENTER == 0)
+        .count() as u32
+}
+
+/// 中あけの一番下の行より上で、左右の壁(0〜2・7〜9列)の、上にマスがある空きマスの数。
+///
+/// 【2026-11-15・ユーザー「C4Wを積み込む際に穴をあけて積み込むのはやめてください」】壁に欠けがあると、その行で REN が切れる
+/// (`center_well_rows_connected` はその行より上を数えない)。穴の減点(`holes`)だけでは、欠けた壁の上に積むのを止められなかった
+/// (debug_log_20261115_171324 の1P 局3 の91手目: 中あけの途中に `#......###`)。
+pub fn c4w_wall_holes(board: &Board) -> u32 {
+    let height = board.max_height();
+    let Some(start) = (0..height).find(|&y| row(board, y) == SIDES) else { return 0 };
+    [0usize, 1, 2, 7, 8, 9]
+        .iter()
+        .map(|&x| (start..board.column_height(x)).filter(|&y| row(board, y) & (1 << x) == 0).count() as u32)
+        .sum()
+}
+
+/// 左右どちらかの3列(0〜2列・7〜9列)を、ほかの7列より高く積んだ段数(左右の大きい方)。3列の一番低い列と、ほかの7列の
+/// 一番高い列の差。
+///
+/// 【2026-11-15・ユーザー「CC2相手に開幕C4W以外において勝率を上げる学習をしたい。比較的うまくいった変化は左右どちらかを3列高く積んで
+/// 自分と相手の盤面に応じてC4Wに移行するか通常の火力構築かを選べるのが勝ちパターンな気がします」】片側の3列が高ければ、もう片側の
+/// 3列を積めば C4W に移れ、残りの7列ではふつうに TSD やテトリスを組める。
+pub fn side_lead(board: &Board) -> u32 {
+    let h: Vec<u32> = (0..WIDTH).map(|x| board.column_height(x)).collect();
+    let left = h[0..3].iter().min().unwrap().saturating_sub(*h[3..].iter().max().unwrap());
+    let right = h[7..].iter().min().unwrap().saturating_sub(*h[..7].iter().max().unwrap());
+    left.max(right)
+}
+
 /// 中あけの下のおじゃまの穴の列を、同じ側のほかの列と中あけの行より高く積んだ段数。
 ///
 /// 【2026-11-08・ユーザー「C4W を積み込んでいる時におじゃまがせり上がったら、穴がある列を高く積まないで。運が良ければ
@@ -219,6 +510,50 @@ pub fn garbage_hole_overstack(board: &Board) -> u32 {
     };
     let base = neighbors.iter().map(|&x| board.column_height(x)).max().unwrap().max(top);
     board.column_height(hole).saturating_sub(base)
+}
+
+/// `garbage_rows` のうち、上から掘って REN にできない行の数。一番上のおじゃまの行から下へ、穴が中央4列(3〜6列)にあり、
+/// 一番上の行の穴の上が空いている間は、中あけから掘り進められる行(掘り REN)として数えない。
+///
+/// 【2026-11-23・ユーザー「C4Wを目指していて危険と判断したときに中断して通常形に戻すのは良いです。ただ、十分に余裕があるのに
+/// 限界まで積み込まない傾向が見られた」】実機(debug_log_20261123_172050、7局)で C4W を撃った19回中15回が「おじゃま + 予告が
+/// 7段以上」で評価が切れていた。撃つ時のおじゃまの穴はすべて中央4列で、中あけの下で掘り REN になる行だった。
+pub fn garbage_rows_walled(board: &Board) -> u32 {
+    let rows = garbage_rows(board);
+    if rows == 0 {
+        return 0;
+    }
+    let hole = |y: u32| (!row(board, y) & ROW_FULL).trailing_zeros() as usize;
+    let top = rows - 1;
+    // 一番上の行の穴の上にブロックがあれば、上から届かない
+    if board.cols[hole(top)] >> (top + 1) != 0 {
+        return rows;
+    }
+    let diggable = (0..rows).rev().take_while(|&y| (3..=6).contains(&hole(y))).count() as u32;
+    rows - diggable
+}
+
+/// 中あけ(`###....###` の行)がある時に、一番近いおじゃまの穴(盤面の一番下から続く9マスの行のうち、一番上の行の穴)が
+/// 左右の壁の列(0〜2・7〜9)にあれば、その列で、その行より上にあるブロックの数。中あけ・おじゃまが無いか、穴が中央4列
+/// (中あけの上から掘れる)なら 0。
+///
+/// 【2026-11-22・ユーザー「せり上がりの穴のうち最も近いところの段の列を高く積んでいつまでも掘ることができないでいる状態が
+/// かなり散見されました」】実機(PT-EngineDock、b2b、24局)で、一番上のおじゃまの穴が10手以上ふさがったままの15回のうち9回は、
+/// 穴が左右の壁の列にあるのに C4W の壁(`###....###`)を積んで埋めていた。`garbage_hole_overstack` は穴の列が同じ側の
+/// ほかの列より高い時だけ数えるので、壁の3列を同じ高さに積むと 0 だった。
+/// 中あけが無い時は数えない: どの盤面でも数えると、TSD を撃った後の形を嫌って TSD の溝を T の縦置きで掘ってしまった
+/// (search.rs のテスト「b2bの重みはb2bが切れていてもtsdの溝を掘りrenで崩さない」が幅64で落ちた)。
+pub fn garbage_hole_cover(board: &Board) -> u32 {
+    let rows = garbage_rows(board);
+    if rows == 0 || center_well_rows(board) == 0 {
+        return 0;
+    }
+    let y = rows - 1;
+    let x = (!row(board, y) & ROW_FULL).trailing_zeros() as usize;
+    if (3..=6).contains(&x) {
+        return 0;
+    }
+    (y + 1..board.column_height(x)).filter(|&yy| board.cols[x] >> yy & 1 == 1).count() as u32
 }
 
 /// 中あけの左右の高さの差(左3列の一番高いところと、右3列の一番高いところの差)。
@@ -308,6 +643,60 @@ mod tests {
     }
 
     #[test]
+    fn インペリアルクロス() {
+        // テトリス堂の図(通常ルート 2巡目→3巡目 > インペリアルクロス)を置き終えた形(下が1段目)。十字は4列目(x=3)の1〜3段目
+        let cross = [
+            "...##.....", // 6段目
+            ".####.....", // 5段目
+            "#...##..##", // 4段目(十字の上が空いている)
+            "###.######", // 3段目(十字の上の1マス)
+            "##...#####", // 2段目(十字の横の3マス)
+            "###.######", // 1段目(十字の下の1マス)
+        ];
+        assert_eq!(imperial_crosses(&Board::from_rows(&cross)), 1);
+        assert_eq!(imperial_cross_slots(&Board::from_rows(&cross)), vec![PieceLocation::new(Piece::T, Rotation::South, 3, 1)]);
+        // T を下向きに入れると2行消える
+        let mut after = Board::from_rows(&cross);
+        after.place(&PieceLocation::new(Piece::T, Rotation::South, 3, 1));
+        assert_eq!(after.clear_full_lines(), 2);
+        // 十字の上がふさがっていると、上から回して入れられない
+        let mut covered = cross;
+        covered[2] = "#..###..##";
+        assert_eq!(imperial_crosses(&Board::from_rows(&covered)), 0);
+        // 1段目にほかの穴があると、T を入れても2行消えない
+        let mut hole = cross;
+        hole[5] = "###.####.#";
+        assert_eq!(imperial_crosses(&Board::from_rows(&hole)), 0);
+        // 十字の左上の角が空いている(十字ではない)
+        let mut corner = cross;
+        corner[3] = "##..######";
+        assert_eq!(imperial_crosses(&Board::from_rows(&corner)), 0);
+    }
+
+    #[test]
+    fn 回して入れられる溝だけtで埋める() {
+        let spawn = Spawn::default();
+        let holes = |b: &Board| b.cols.iter().map(|&c| (!c & ((1u64 << (64 - c.leading_zeros())) - 1)).count_ones()).sum::<u32>();
+        // C-spin の形: TST の溝は回して入れられるので埋まり、出っ張りの穴が無くなる
+        let board = c_spin_board();
+        let filled = fill_spin_slots(&board, spawn);
+        assert_ne!(filled, board);
+        assert!(holes(&filled) < holes(&board), "{} {}", holes(&filled), holes(&board));
+        // インペリアルクロスも埋まる
+        // 十字の真上の2段上にふた(4列目の5段目)があると、回転の補正で十字まで下りる(総当たりで確かめた形)
+        let cross = Board::from_rows(&["...#......", "..........", "###.######", "##...#####", "###.######"]);
+        assert_eq!(imperial_cross_slots(&cross), vec![PieceLocation::new(Piece::T, Rotation::South, 3, 1)]);
+        let filled = fill_spin_slots(&cross, spawn);
+        assert_eq!(holes(&filled) + 4, holes(&cross)); // 十字の4マス
+        // 溝の上を広く覆うと T が入らないので、そのまま
+        let mut lid = board;
+        for x in 0..10 {
+            lid.cols[x] |= 1 << 12;
+        }
+        assert_eq!(fill_spin_slots(&lid, spawn), lid);
+    }
+
+    #[test]
     fn tstの溝() {
         // 出っ張りが右の TST の溝(x=4)
         let right = Board::from_rows(&["..........", "####.#####", "####..####", "####.#####"]);
@@ -335,6 +724,47 @@ mod tests {
             "####.#####", // 2段目 ┘
             "#####.####", // 1段目(TSD の溝の底)
         ])
+    }
+
+    #[test]
+    fn c_spinの骨組み() {
+        let spawn = Spawn::default();
+        // 完成した C-spin は残り0
+        assert_eq!(c_spin_roof(&c_spin_board(), spawn).map(|r| r.missing), Some(0));
+        // 2026-12-07 の練習画面の局面で、Z で出っ張りの上をふさぎ、S を屋根にした形。残り8マスは3つのミノで埋められる
+        let roofed = Board::from_rows(&[
+            "...##.....",
+            "..##......",
+            "####.##...",
+            "####..####",
+            "####.#####",
+            "#####.####",
+            "######.###",
+            "#######.##",
+        ]);
+        assert_eq!(c_spin_roof(&roofed, spawn).map(|r| r.missing), Some(8));
+        // 屋根が無ければ骨組みではない
+        let no_roof = Board::from_rows(&[
+            "####.##...",
+            "####..####",
+            "####.#####",
+            "#####.####",
+            "######.###",
+            "#######.##",
+        ]);
+        assert_eq!(c_spin_roof(&no_roof, spawn), None);
+        // 屋根はあるが、出っ張りの上の2マス(上が空いていても)をどのミノでも埋められない形
+        let stuck = Board::from_rows(&[
+            "...##..#..",
+            "..##...#..",
+            "####...#..",
+            "####...###",
+            "####.#####",
+            "#####.####",
+            "######.###",
+            "#######.##",
+        ]);
+        assert_eq!(c_spin_roof(&stuck, spawn), None);
     }
 
     #[test]
@@ -439,6 +869,61 @@ mod tests {
     }
 
     #[test]
+    fn 一番近いおじゃまの穴の上のブロックを数える() {
+        // 2026-11-22 実機(debug_log_20261122_103718 の局1)の形: 1列目の穴の上に C4W の左の壁を積んでいる。
+        // 壁の3列が同じ高さなので garbage_hole_overstack は 0 だった
+        let wall = Board::from_rows(&["###....#..", "###....###", "###....###", "###..#####", "#.########", ".#########"]);
+        assert_eq!(garbage_hole_overstack(&wall), 0);
+        assert_eq!(garbage_hole_cover(&wall), 4, "1列目の穴(下から2行目)の上に4個");
+        // 穴の上の空きマスは数えない(穴の上にある、ブロックだけ)
+        assert_eq!(
+            garbage_hole_cover(&Board::from_rows(&["###....###", "..........", "#.........", "#.........", ".#########"])),
+            3
+        );
+        // おじゃまが無ければ 0
+        assert_eq!(garbage_hole_cover(&Board::from_rows(&["###....###"])), 0);
+        // 穴が中央4列なら 0(中あけの上から掘れる)
+        assert_eq!(garbage_hole_cover(&Board::from_rows(&["###....###", "#####.####", "####.#####"])), 0);
+        // 中あけが無ければ 0(TSD の溝などを崩さない)
+        assert_eq!(garbage_hole_cover(&Board::from_rows(&["#.........", "#.........", ".#########"])), 0);
+    }
+
+    #[test]
+    fn 片側の3列を高く積んだ段数() {
+        // 左の3列が5段、ほかは2段まで: 3段高い
+        let left = Board::from_rows(&["###.......", "###.......", "###.......", "###.##.###", "####.#####"]);
+        assert_eq!(side_lead(&left), 3);
+        // 右の3列。3列のうち一番低い列で数える
+        let right = Board::from_rows(&["........##", ".......###", ".......###", "#.....####"]);
+        assert_eq!(side_lead(&right), 2);
+        // 平らなら 0、中あけ(両側が高い)も 0
+        assert_eq!(side_lead(&Board::from_rows(&["##########"])), 0);
+        assert_eq!(side_lead(&Board::from_rows(&["###....###", "###....###"])), 0);
+    }
+
+    #[test]
+    fn c4wの壁の穴() {
+        // 2026-11-15 実機(debug_log_20261115_171324 の1P 局3 91手目)の形: 中あけの途中で左の壁の1・2列目が空き、上に積んである
+        let board = Board::from_rows(&["###....###", "#......###", "###....###", "###....###", "######.###"]);
+        assert_eq!(c4w_wall_holes(&board), 2);
+        // 上にマスが無い欠け(壁の上端)は数えない
+        let top = Board::from_rows(&["#......###", "###....###", "######.###"]);
+        assert_eq!(c4w_wall_holes(&top), 0);
+        // 中あけの行より下(おじゃま)の穴は数えない
+        let garbage = Board::from_rows(&["###....###", "#.########", "##.#######"]);
+        assert_eq!(c4w_wall_holes(&garbage), 0);
+    }
+
+    #[test]
+    fn c4wの掘りrenの行() {
+        // 中あけの下の2行までは種の行(`ren_rows` が数える)。その下の中央に穴のある行を数え、左の壁の列に穴のある行で止める
+        let board = Board::from_rows(&["###....###", "###.######", "####.#####", "#####.####", "######.###", "#.########", "#####.####"]);
+        assert_eq!(c4w_dig_rows(&board), 2);
+        // 中あけが無ければ 0
+        assert_eq!(c4w_dig_rows(&Board::from_rows(&["####.#####"])), 0);
+    }
+
+    #[test]
     fn パフェの見込み() {
         // 埋まりマスが奇数(9)ならどの高さでも取れない
         assert!(!pc_possible(&Board::from_rows(&["#########."])), "9マスは奇数");
@@ -485,5 +970,13 @@ mod tests {
         assert_eq!(garbage_rows(&Board::from_rows(&["###....###", "#.########"])), 1);
         assert_eq!(garbage_rows(&Board::from_rows(&["####.#####", "###....###"])), 0, "一番下がおじゃまでなければ 0");
         assert_eq!(garbage_rows(&Board::new()), 0);
+        // 掘って REN にできない行: 上から続く中央の穴の行は数えない
+        let dig = Board::from_rows(&["###....###", "####.#####", "#####.####", "#.########", "####.#####"]);
+        assert_eq!(garbage_rows(&dig), 4);
+        assert_eq!(garbage_rows_walled(&dig), 2, "中央の穴の2行は掘れる。壁の列の穴の行とその下は数える");
+        // 一番上の行の穴の上がふさがっていれば、すべて数える
+        let covered = Board::from_rows(&["####.#####", "#####.####", "#####.####"]);
+        assert_eq!(garbage_rows_walled(&Board::from_rows(&["....#.....", "####.#####", "#####.####"])), 2);
+        assert_eq!(garbage_rows_walled(&covered), 0, "最上段の上は空き。3行とも中央の穴")
     }
 }
