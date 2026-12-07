@@ -1,0 +1,23 @@
+[package]
+name = "az_m0_bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# 親のワークスペースには入れない(M0 の測定だけの道具)
+[workspace]
+
+[dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "cuda", "tensorrt", "api-26"] }
+tetrisai-core = { path = "../../../crates/core" }
+
+[[bin]]
+name = "movegen_cost"
+path = "src/movegen_cost.rs"
+
+[[bin]]
+name = "az_m0_bench"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
