@@ -1,6 +1,8 @@
 # Rydia(コードネーム): KasugAI 対戦学習室の段階1 第1424世代のモデル。段階2の最初の親
 # 実機に合わせた規則(real-2026-11-28)で、Cold Clear 2 と固定の種の1000局で 65.5%(開幕 td・探索幅 64)
 # 出発点は b2b.toml。KasugAI どうしの SPSA(第168世代から)で調整した
+# ren_cut_calm = true(REN を切る減点を、追撃が来そうな時だけにする。相殺の後も REN を続ける癖の修正)は、UED に同梱した Rydia と
+# 対戦学習室(規則 real-2026-12-02)に合わせた。CC2 相手の 256局(段階2の測定と同じ種)で 68.2%
 cell_coveredness = -0.8677979111671448
 max_cell_covered_height = 6
 holes = -2.54880952835083
@@ -86,6 +88,7 @@ rush_ren_overflow = 0.027372708544135094
 rush_finish = 0.044527120888233185
 counter_cancel = -0.09847501665353775
 counter_sent = 0.09807919710874557
+ren_cut_calm = true
 
 [counter]
 cell_coveredness = -0.5550093650817871
@@ -173,3 +176,4 @@ rush_ren_overflow = -0.003678954904899001
 rush_finish = -0.030550332739949226
 counter_cancel = 1.5
 counter_sent = -0.30000001192092896
+ren_cut_calm = true
