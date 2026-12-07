@@ -51,6 +51,11 @@ pub trait Agent {
     }
     /// 今の最善手。まだ無ければ None。
     fn suggest(&mut self) -> io::Result<Option<Placement>>;
+    /// 途中の HOLD(`GameConfig::midhold`。2026-12-05): `original` をソフトドロップで落としている間に予告が変わった。
+    /// 今の予告で、そのまま置くか HOLD して別のミノを置くかを考え直し、切り替えるなら HOLD 側のミノの手を返す
+    fn reconsider(&mut self, _original: &Placement) -> io::Result<Option<Placement>> {
+        Ok(None)
+    }
     /// 別スレッドで考え続ける(`suggest` の前に思考時間を待つ必要がある)か。
     fn thinks_in_background(&self) -> bool;
     /// 対局の終わり。
@@ -114,6 +119,8 @@ pub struct EngineAgent {
     /// 作戦層(相手の情報を使うとき、相手の C4W を見て作戦を選ぶ)
     strategy: StrategyTracker,
     root: Option<Root>,
+    /// Some なら、手を聞かれるたびに局面と探索の結果を残す(AlphaZero 型の学習の記録。tetrisai-az。2026-12-04)
+    pub history: Option<Vec<(Root, tetrisai_engine::SearchResult)>>,
 }
 
 impl EngineAgent {
@@ -133,11 +140,17 @@ impl EngineAgent {
             incoming_history: std::collections::VecDeque::new(),
             strategy: StrategyTracker::default(),
             root: None,
+            history: None,
         }
     }
 }
 
 impl EngineAgent {
+    /// 今の局面(bot が知っている範囲)
+    pub fn root(&self) -> Option<&Root> {
+        self.root.as_ref()
+    }
+
     /// 今の作戦(道具で数えるため)。
     pub fn strategy_now(&self) -> tetrisai_engine::Strategy {
         self.strategy.current()
@@ -250,7 +263,36 @@ impl Agent for EngineAgent {
         let Some(root) = &self.root else { return Ok(None) };
         let options = SearchOptions { width: self.width, max_depth: 6, speculate: self.speculate };
         let result = search(root, &options, &self.weights, &self.rules, &|| false);
+        if let (Some(history), Some(r)) = (self.history.as_mut(), &result) {
+            history.push((root.clone(), r.clone()));
+        }
         Ok(result.and_then(|r| r.candidates.first().map(|c| c.mv.placement)))
+    }
+
+    fn reconsider(&mut self, original: &Placement) -> io::Result<Option<Placement>> {
+        let Some(root) = &self.root else { return Ok(None) };
+        let Some(&current) = root.queue.first() else { return Ok(None) };
+        if original.location.piece != current {
+            return Ok(None); // もう HOLD を使った手なので、この手の間は HOLD できない
+        }
+        let alt = match root.hold {
+            Some(h) => h,
+            None => match root.queue.get(1) {
+                Some(&p) => p,
+                None => return Ok(None),
+            },
+        };
+        if alt == current {
+            return Ok(None);
+        }
+        // 1手目を「そのまま置く」と「HOLD して出てきたミノのどれか」に絞って読み直す
+        let mut r = root.clone();
+        r.root_prior = std::iter::once((*original, 0.0))
+            .chain(tetrisai_core::generate(&r.state.board, alt, self.rules.spawn()).into_iter().map(|m| (m.placement, 0.0)))
+            .collect();
+        let options = SearchOptions { width: self.width, max_depth: 6, speculate: self.speculate };
+        let best = search(&r, &options, &self.weights, &self.rules, &|| false).and_then(|res| res.candidates.first().map(|c| c.mv.placement));
+        Ok(best.filter(|p| p.location.piece == alt))
     }
 
     fn thinks_in_background(&self) -> bool {

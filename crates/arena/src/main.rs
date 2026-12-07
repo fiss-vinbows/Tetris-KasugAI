@@ -14,12 +14,19 @@
 //!   --a-weights <file> / --b-weights <file>  プロセスを使わず、この重み(TOML。`default` なら既定値)で
 //!                       このAIの探索を直接呼ぶ。思考時間ではなく幅(--width)を固定する
 //!   --width <数>        --a-weights / --b-weights の探索の幅(既定 128)
+//!   --a-az / --b-az <model.onnx>  探索の代わりに AlphaZero 型のネットワークの方策の一番手を指す(--a-weights と一緒に使う。
+//!                       環境変数 KASUGAI_ORT_DLL に onnxruntime.dll、PATH に CUDA の DLL。crates/az)
+//!   --a-az-topk <K> / --a-az-lambda <λ>  --a-az と一緒に使う: 方策の上位 K 手(0 なら全部)だけを1手目として探索し、
+//!                       探索の点に λ × log(方策の確率) を足す
+//!   --a-az-mu <μ>       --a-az と一緒に使う: 読み終えた局面を価値の頭で採点し直し、探索の点に μ × 予測した火力の差(行)を足す
 //!   --a-width / --b-width <数>  片方だけ探索の幅を変える(既定は --width)
 //!   --a-no-incoming / --b-no-incoming  --a-weights / --b-weights の側に予告を教えない(比較実験用)
 //!   --a-no-opponent / --b-no-opponent  --a-weights / --b-weights の側に相手の情報を教えない(比較実験用)
 //!   --a-speculate / --b-speculate      --a-weights / --b-weights の側で、見えているミノの先を予測して読む
 //!   --a-no-opening / --b-no-opening    --a-weights / --b-weights の側で序盤の作戦(TD系テンプレか素の状態を
 //!                       ランダムで選ぶ。設計書 8.10)を使わない
+//!   --a-midhold / --b-midhold <0|1|2>  --timed と一緒に使う: 途中の HOLD の見積もり(2026-12-05)。1 はソフトドロップの手を
+//!                       固定の直前まで置かずに待つだけ(基準)、2 は待つ間に予告が増えたら HOLD して別のミノにするかを考え直す
 //!   --record <file>     1局ごとの結果を JSON Lines で書き出す
 //!   --adjudicate        手数の上限に達したら危なさ(高さ + 予告)の小さいほうを勝ちにする(同じAI同士の比較用)
 
@@ -32,6 +39,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use tetrisai_arena::agent::{Agent, EngineAgent};
+use tetrisai_arena::az_agent::AzAgent;
 use tetrisai_arena::battle::{Loss, Stats};
 use tetrisai_arena::game::{play_game, GameConfig, GameResult};
 use tetrisai_arena::tbp::TbpBot;
@@ -52,6 +60,10 @@ enum Engine {
         opening: bool,
         opening_mode: OpeningMode,
         incoming_lag: usize,
+        /// AlphaZero 型のネットワーク(ONNX)だけで指す(局面の追い方は weights の探索と同じ。2026-12-04)
+        az: Option<String>,
+        /// az と探索の組み合わせ(--a-az-topk・--a-az-lambda)。None ならネットワークだけで指す
+        az_search: Option<tetrisai_arena::az_agent::AzSearch>,
     },
 }
 
@@ -60,7 +72,7 @@ impl Engine {
     fn create(&self, rules: &Rules, seed: u64) -> Box<dyn Agent + Send> {
         match self {
             Engine::Tbp { exe, args } => Box::new(TbpBot::spawn(exe, args).expect("bot を起動できない")),
-            Engine::InProcess { weights, label, width, use_incoming, use_opponent, speculate, opening, opening_mode, incoming_lag } => {
+            Engine::InProcess { weights, label, width, use_incoming, use_opponent, speculate, opening, opening_mode, incoming_lag, az, az_search } => {
                 let mut agent = EngineAgent::new(weights.clone(), rules.clone(), *width, label);
                 agent.incoming_lag = *incoming_lag;
                 agent.use_incoming = *use_incoming;
@@ -73,6 +85,11 @@ impl Engine {
                         .with_after_pc_vs_c4w(weights.after_pc_vs_c4w_plain)
                         .with_pc_check(weights.td_pc_check)
                 });
+                if let Some(model) = az {
+                    let mut az = AzAgent::new(agent, model, rules.clone(), label).expect("ネットワークを読めない");
+                    az.search = *az_search;
+                    return Box::new(az);
+                }
                 Box::new(agent)
             }
         }
@@ -127,7 +144,22 @@ fn main() {
             if incoming_lag > 0 {
                 label += &format!("(予告の遅れ{incoming_lag})");
             }
-            Engine::InProcess { weights: load_weights(&path), label, width, use_incoming, use_opponent, speculate, opening, opening_mode, incoming_lag }
+            // ネットワークだけで指す(--a-az <model.onnx>)
+            let az = get(&format!("--{side}-az"));
+            if let Some(m) = &az {
+                label = format!("az:{}", Path::new(m).file_stem().map_or(m.clone(), |s| s.to_string_lossy().into_owned()));
+            }
+            // ネットワークの方策で1手目を絞り(上位 K 手、0 なら全部)、探索の点に λ × log(確率) を足す
+            let flag = |name: &str| get(&format!("--{side}-az-{name}"));
+            let az_search = (flag("topk").is_some() || flag("lambda").is_some() || flag("mu").is_some()).then(|| tetrisai_arena::az_agent::AzSearch {
+                top_k: num(&format!("--{side}-az-topk"), 0) as usize,
+                lambda: flag("lambda").map_or(0.0, |s| s.parse().expect("数値を指定する")),
+                value_mu: flag("mu").map_or(0.0, |s| s.parse().expect("数値を指定する")),
+            });
+            if let Some(s) = &az_search {
+                label += &format!("+探索(上位{}・λ{}・μ{})", s.top_k, s.lambda, s.value_mu);
+            }
+            Engine::InProcess { weights: load_weights(&path), label, width, use_incoming, use_opponent, speculate, opening, opening_mode, incoming_lag, az, az_search }
         }
         None => {
             let exe = get(&format!("--{side}")).map(PathBuf::from).unwrap_or(default);
@@ -150,6 +182,7 @@ fn main() {
         block_margin: num("--block-margin", 0) as u32,
         timed: args.iter().any(|a| a == "--timed"),
         time_pct: [num("--a-time-pct", 100) as u32, num("--b-time-pct", 100) as u32],
+        midhold: [num("--a-midhold", 0) as u8, num("--b-midhold", 0) as u8],
     });
     let mut record = get("--record").map(|path| File::create(path).expect("記録ファイルを作れない"));
 
@@ -432,10 +465,31 @@ fn summary(names: &[String; 2], results: &[GameResult]) {
         let label: String = format!("{}:{}", ["A", "B"][side], name).chars().take(8).collect();
         println!("{label:>8}{}", cols.iter().map(|v| format!("{v:>8.2}")).collect::<String>());
         println!(
-            "  TSD の内訳 {label}: 予告あり {:.2} / 予告なしで低い {:.2}",
+            "  TSD の内訳 {label}: 予告あり {:.2} / 予告なしで低い {:.2} / 十字 {:.2}",
             avg(&|s| s.tsd_with_incoming),
-            avg(&|s| s.tsd_low_quiet)
+            avg(&|s| s.tsd_low_quiet),
+            avg(&|s| s.cross_tsds)
         );
+        // 【2026-11-22】一番近いおじゃまの穴がふさがっていた手の割合と、10手以上ふさがったままだった回数(実機ログと同じ数え方)
+        let garbage = results.iter().map(|r| r.stats[side].garbage_moves).sum::<u32>();
+        let covered = results.iter().map(|r| r.stats[side].covered_moves).sum::<u32>();
+        println!(
+            "  おじゃまの穴 {label}: おじゃまのある手 {garbage} のうちふさがっていた {:.1}% / 10手以上ふさがったまま 1局あたり {:.2} 回",
+            100.0 * covered as f64 / garbage.max(1) as f64,
+            avg(&|s| s.long_covers)
+        );
+        // 【2026-12-05】途中の HOLD(--a-midhold): 落としている間を待った手 / その間に予告が増えた / HOLD で切り替えた
+        let total = |f: &dyn Fn(&Stats) -> u32| results.iter().map(|r| f(&r.stats[side])).sum::<u32>();
+        let windows = total(&|s| s.midhold_windows);
+        if windows > 0 {
+            let changed = total(&|s| s.midhold_changed);
+            println!(
+                "  途中の HOLD {label}: ソフトドロップの手 {windows}(全手の {:.1}%)/ その間に予告が増えた {changed}({:.1}%)/ HOLD で切り替えた {}",
+                100.0 * windows as f64 / results.iter().map(|r| r.stats[side].pieces).sum::<u32>().max(1) as f64,
+                100.0 * changed as f64 / windows as f64,
+                total(&|s| s.midhold_switched)
+            );
+        }
     }
 
     println!();

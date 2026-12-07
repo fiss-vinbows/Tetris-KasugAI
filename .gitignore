@@ -2,3 +2,4 @@ target/
 records/
 docs/HANDOFF.md
 docs/DESIGN.md
+__pycache__/

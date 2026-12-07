@@ -83,6 +83,8 @@ pub struct Stats {
     pub tspin_singles: u32,
     pub tspin_doubles: u32,
     pub tspin_triples: u32,
+    /// インペリアルクロス(十字の穴)に T を入れた TSD(2026-12-03・打ち方の実験)
+    pub cross_tsds: u32,
     pub tspin_minis: u32,
     pub perfect_clears: u32,
     pub back_to_backs: u32,
@@ -109,6 +111,18 @@ pub struct Stats {
     pub b2b_breaks_single: u32,
     /// 壁の上を通れず、別の場所に落ちた手の数(`Player::block_margin`。2026-11-07)
     pub blocked: u32,
+    /// おじゃまがある時に置いた手の数 / そのうち一番近いおじゃまの穴がふさがっていた手の数 / 10手以上ふさがったままだった回数
+    /// (2026-11-22。実機ログと同じ数え方)
+    pub garbage_moves: u32,
+    pub covered_moves: u32,
+    pub long_covers: u32,
+    /// 今ふさがったまま続いている手数
+    pub cover_run: u32,
+    /// 途中の HOLD(`GameConfig::midhold`。2026-12-05): ソフトドロップの手を落としている間を待った回数 /
+    /// その間に予告が増えた回数 / HOLD して別のミノに切り替えた回数
+    pub midhold_windows: u32,
+    pub midhold_changed: u32,
+    pub midhold_switched: u32,
     /// 序盤に選んだテンプレの名前(テンプレを選ばなかった・外の bot なら None。2026-11-08)
     pub template: Option<String>,
     /// 最初の4回の消去(Tスピンの種類, 消した行数, パフェか)
@@ -290,6 +304,7 @@ impl Player {
         let rows_before = tetrisai_engine::shape::ren_rows(&self.state.board);
         let incoming_before = self.incoming_lines();
         let had_b2b = self.state.back_to_back;
+        let cross_before = tetrisai_engine::shape::imperial_cross_slots(&self.state.board);
         let result = self.state.apply(&mv.placement, rules);
         let s = &mut self.stats;
         if had_b2b && result.lines > 0 && !self.state.back_to_back {
@@ -299,6 +314,18 @@ impl Player {
         }
         s.pieces += 1;
         s.peak_well_rows = s.peak_well_rows.max(rows_before);
+        if tetrisai_engine::shape::garbage_rows(&self.state.board) > 0 {
+            s.garbage_moves += 1;
+        }
+        if tetrisai_engine::shape::garbage_hole_cover(&self.state.board) > 0 {
+            s.covered_moves += 1;
+            s.cover_run += 1;
+            if s.cover_run == 10 {
+                s.long_covers += 1;
+            }
+        } else {
+            s.cover_run = 0;
+        }
         if result.lines > 0 && rows_before >= 4 && s.first_fire_piece == 0 {
             s.first_fire_piece = s.pieces;
             s.first_fire_rows = rows_before;
@@ -322,6 +349,13 @@ impl Player {
                 s.tspin_doubles += 1;
                 s.tsd_with_incoming += (incoming_before > 0) as u32;
                 s.tsd_low_quiet += (incoming_before == 0 && height_before <= 8) as u32;
+                let mut cells = mv.placement.location.cells();
+                cells.sort_unstable();
+                s.cross_tsds += cross_before.iter().any(|c| {
+                    let mut want = c.cells();
+                    want.sort_unstable();
+                    want == cells
+                }) as u32;
             }
             (Spin::Full, 3) => s.tspin_triples += 1,
             (Spin::Mini, 1..) => s.tspin_minis += 1,
@@ -332,11 +366,7 @@ impl Player {
         // (移動・回転 + ハードドロップ)と、それ以外(出現待ち・思考)130ms。ハードドロップだけの手は約4キーで 268ms。
         // 消すと演出で +600ms。ソフトドロップはフレーム数で離す(落ち始め4 + 1段2 + 余裕4 フレーム)ので +100ms と1段 33ms
         // (以前は ハードドロップの手 370ms・消去 +650ms・ソフトドロップ +300ms と1段 25ms: debug_log_20261107_150112)
-        let drop_rows = (rules.spawn().y - mv.placement.location.y).max(0) as u32;
-        let move_ms = 130
-            + 33 * (mv.inputs as u32 + 1)
-            + if result.lines > 0 { 600 } else { 0 }
-            + if mv.soft_drop_sections > 0 { 100 + 33 * drop_rows } else { 0 };
+        let move_ms = move_ms_without_clear(&mv, rules) + if result.lines > 0 { 600 } else { 0 };
         let mut outcome = Outcome { used_hold, revealed, blocked, move_ms, ..Default::default() };
         if result.lines > 0 {
             let mut attack = result.attack;
@@ -370,6 +400,19 @@ impl Player {
         }
         self.stats.sent += outcome.send;
         Ok(outcome)
+    }
+
+    /// 置く前に、提案された手がソフトドロップの手か、HOLD を使うかと、消去の演出を除いた手の時間(ms)を見る
+    /// (途中の HOLD の見積もり。`GameConfig::midhold`)。届かない手なら None。
+    pub fn preview(&self, suggested: &Placement, rules: &Rules) -> Option<(bool, bool, u32)> {
+        let piece = suggested.location.piece;
+        let used_hold = Some(&piece) != self.queue.front();
+        let cells = suggested.location.sorted_cells();
+        let moves = generate(&self.state.board, piece, rules.spawn());
+        let mut matching = moves.iter().filter(|m| m.placement.location.sorted_cells() == cells);
+        let first = matching.next().copied()?;
+        let mv = std::iter::once(first).chain(matching.copied()).find(|m| m.placement.spin == suggested.spin).unwrap_or(first);
+        Some((mv.soft_drop_sections > 0, used_hold, move_ms_without_clear(&mv, rules)))
     }
 
     /// 待ち時間を過ぎた予告をせり上げる。せり上がったら true。
@@ -418,6 +461,15 @@ impl Player {
         }
         Ok(rose)
     }
+}
+
+/// 手にかかる実機の時間(ms)のうち、消去の演出(+600ms)を除いた分。
+/// 【2026-11-08・実機 debug_log_20261108_222319(フレームに合わせたキー入力)の中央値に当てはめた】キー1回 33ms
+/// (移動・回転 + ハードドロップ)と、それ以外(出現待ち・思考)130ms。ソフトドロップはフレーム数で離す
+/// (落ち始め4 + 1段2 + 余裕4 フレーム)ので +100ms と1段 33ms
+fn move_ms_without_clear(mv: &tetrisai_core::Move, rules: &Rules) -> u32 {
+    let drop_rows = (rules.spawn().y - mv.placement.location.y).max(0) as u32;
+    130 + 33 * (mv.inputs as u32 + 1) + if mv.soft_drop_sections > 0 { 100 + 33 * drop_rows } else { 0 }
 }
 
 #[cfg(test)]

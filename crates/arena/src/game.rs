@@ -30,6 +30,20 @@ pub struct GameConfig {
     pub timed: bool,
     /// timed のとき、手の時間を何%にするか(A, B)。人の相手の遅さを再現する(2026-11-09)
     pub time_pct: [u32; 2],
+    /// 途中の HOLD の見積もり(A, B。2026-12-05・ユーザー「Tスピンのソフトドロップ中に状況が変わったら HOLD で切り替える」)。
+    /// 0: 使わない(手を決めた時に置く)。1: ソフトドロップの手は、固定の少し前(`MIDHOLD_REACT_MS`)まで置くのを待つだけ
+    /// (2 と比べるための基準)。2: 待つ間に予告が増えたら、HOLD して別のミノを置くかを考え直す。timed の時だけ効く
+    pub midhold: [u8; 2],
+}
+
+/// 途中の HOLD: 予告の変化に気づいて HOLD を押すまでの時間(メモリの読み取りとキー1回)。固定のこれだけ前までに増えた予告で考え直す
+pub const MIDHOLD_REACT_MS: u32 = 50;
+
+/// ソフトドロップで落としている途中の手(`GameConfig::midhold`)
+struct Pending {
+    placement: Placement,
+    decided_at: u32,
+    incoming: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -60,6 +74,16 @@ fn traced(seed: u64) -> bool {
 }
 
 pub fn play_game(bots: [&mut dyn Agent; 2], seed: u64, config: &GameConfig) -> io::Result<GameResult> {
+    play_game_observed(bots, seed, config, &mut |_, _| {})
+}
+
+/// `play_game` と同じ。手を置くたびに `observe(置いた側, 置いた後のその側)` を呼ぶ(学習の記録用。2026-12-04)
+pub fn play_game_observed(
+    bots: [&mut dyn Agent; 2],
+    seed: u64,
+    config: &GameConfig,
+    observe: &mut dyn FnMut(usize, &Player),
+) -> io::Result<GameResult> {
     let rules = &config.rules;
     // 実機(ぷよテト2)は両者に別のミノ列を配り、おじゃまの穴の列も別に決まる(2026-11-28・ユーザー)。
     // 1つの種から2人分を作る。同じ種で先後を入れ替えると、どちらの bot も両方の列を打つ
@@ -79,8 +103,12 @@ pub fn play_game(bots: [&mut dyn Agent; 2], seed: u64, config: &GameConfig) -> i
 
     // 対局の開始からの時間(ms)。timed でなければ両者とも毎回置く
     let mut clock = [0u32; 2];
+    let mut pending: [Option<Pending>; 2] = [None, None];
 
-    for _turn in 0..config.max_pieces {
+    // 手数の上限は「置いた回数」で数える(途中の HOLD で置くのを待っただけの回は数えない)
+    let mut _turn = 0;
+    while _turn < config.max_pieces {
+        let mut placed_any = false;
         // 時間ありの対局は、時刻の早い方だけが置く。同じ時刻なら、置いた数の少ない方(それも同じなら種と手番で交互)。
         // 両者が同じ瞬間に置いて同じ手で同時に詰まることは、実機では無い(2026-11-28・ユーザー)
         let active = if config.timed {
@@ -97,6 +125,13 @@ pub fn play_game(bots: [&mut dyn Agent; 2], seed: u64, config: &GameConfig) -> i
         };
         for i in 0..2 {
             if !active[i] {
+                continue;
+            }
+            if pending[i].is_some() {
+                // 落としている途中: 局面はそのまま、予告と相手の様子だけを伝え直す
+                let incoming: Vec<_> = players[i].incoming.iter().copied().collect();
+                let view = BattleView { incoming: &incoming, gauge: players[i].gauge, opponent: &players[1 - i] };
+                bots[i].update_battle(&view)?;
                 continue;
             }
             if needs_start[i] {
@@ -117,7 +152,7 @@ pub fn play_game(bots: [&mut dyn Agent; 2], seed: u64, config: &GameConfig) -> i
 
         let mut suggested = [None, None];
         for i in 0..2 {
-            if !active[i] {
+            if !active[i] || pending[i].is_some() {
                 continue;
             }
             for _ in 0..SUGGEST_RETRIES {
@@ -134,11 +169,41 @@ pub fn play_game(bots: [&mut dyn Agent; 2], seed: u64, config: &GameConfig) -> i
             if !active[i] {
                 continue;
             }
-            let Some(placement) = suggested[i] else {
-                let loss = if players[i].has_any_move(rules) { Loss::BotGaveUp } else { Loss::NoMove };
-                players[i].loss = Some(loss);
-                continue;
+            let mut decided_at = clock[i];
+            let mut switched_at = None;
+            let placement = if let Some(p) = pending[i].take() {
+                // 固定の直前: 落としている間に予告が増えていたら、HOLD して別のミノにするかを考え直す
+                decided_at = p.decided_at;
+                let mut placement = p.placement;
+                if players[i].incoming_lines() > p.incoming {
+                    players[i].stats.midhold_changed += 1;
+                    if config.midhold[i] >= 2 {
+                        if let Some(alt) = bots[i].reconsider(&p.placement)? {
+                            placement = alt;
+                            switched_at = Some(clock[i]);
+                            players[i].stats.midhold_switched += 1;
+                        }
+                    }
+                }
+                placement
+            } else {
+                let Some(placement) = suggested[i] else {
+                    let loss = if players[i].has_any_move(rules) { Loss::BotGaveUp } else { Loss::NoMove };
+                    players[i].loss = Some(loss);
+                    continue;
+                };
+                if config.timed && config.midhold[i] > 0 {
+                    // ソフトドロップの手(HOLD を使わない)は、固定の少し前まで置かずに待つ
+                    if let Some((true, false, ms)) = players[i].preview(&placement, rules) {
+                        pending[i] = Some(Pending { placement, decided_at: clock[i], incoming: players[i].incoming_lines() });
+                        players[i].stats.midhold_windows += 1;
+                        clock[i] += (ms * config.time_pct[i] / 100).saturating_sub(MIDHOLD_REACT_MS).max(1);
+                        continue;
+                    }
+                }
+                placement
             };
+            placed_any = true;
             let alive = bots[i].template_name();
             if players[i].stats.template.is_none() {
                 players[i].stats.template = alive.clone();
@@ -148,7 +213,9 @@ pub fn play_game(bots: [&mut dyn Agent; 2], seed: u64, config: &GameConfig) -> i
             }
             players[i].stats.template_alive.push(alive.is_some());
             let before = (players[i].state.board.max_height(), players[i].incoming_lines(), players[i].stats.received);
-            if let Ok(outcome) = players[i].place(&placement, rules, &mut sequences[i]) {
+            let placed = players[i].place(&placement, rules, &mut sequences[i]);
+            observe(i, &players[i]);
+            if let Ok(outcome) = placed {
                 // 調べもの用: 環境変数 ARENA_TRACE に対局の種を入れると、その局の1手ずつを標準エラーに出す(2026-11-09)
                 if traced(seed) {
                     let p = &players[i];
@@ -180,7 +247,8 @@ pub fn play_game(bots: [&mut dyn Agent; 2], seed: u64, config: &GameConfig) -> i
                 } else {
                     outcome.move_ms
                 };
-                clock[i] += ms * config.time_pct[i] / 100;
+                // 途中で HOLD したら、その時から新しいミノを出して置き直す。そうでなければ手を決めた時から数える
+                clock[i] = switched_at.unwrap_or(decided_at) + ms * config.time_pct[i] / 100;
                 needs_start[i] = outcome.garbage_rose || outcome.blocked;
                 let q = &players[i].queue;
                 let new_pieces = q.iter().skip(q.len() - outcome.revealed).copied().collect();
@@ -192,6 +260,9 @@ pub fn play_game(bots: [&mut dyn Agent; 2], seed: u64, config: &GameConfig) -> i
         }
         if players.iter().any(|p| p.loss.is_some()) {
             break;
+        }
+        if placed_any {
+            _turn += 1;
         }
     }
 

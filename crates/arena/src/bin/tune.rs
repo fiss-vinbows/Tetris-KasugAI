@@ -26,6 +26,9 @@
 //!   --vs-cc2 [exe]        +側と−側を、同じミノ列で Cold Clear 2(TBP の bot。1手 --think-ms、既定 100ms)と1局ずつ戦わせて
 //!                          比べる(2026-11-14・ユーザー「Cold Clear 2 相手に勝率を上げたい。7割を目指す」)。exe を省くと
 //!                          ../Tetris/external/cold-clear-2 の release。こちらの開幕は --own-opening(この時の既定 random)
+//!   --fix a,b,c            名前を挙げた重みを動かさない(2026-11-16。ユーザーが決めた値を守る。例: spin_clears[2])
+//!   --guard-tsd            1回動かすたびに、「B2B が切れていても TSD の溝を掘り REN で崩さない」局面(engine の search.rs の
+//!                          テストと同じ)を幅 8・64・1024 で確かめ、崩れる向きの更新は捨てる(2026-11-16・ユーザー「テストを守って調整し直す」)
 //!   --seed-offset <数>     ミノ列とずらす向きの乱数をずらす(既定 0)。同じ出発点から別の調整をする時に変える
 //!                          (2026-11-08: 変えずに2回走らせたら、2回目が1回目とほぼ同じ重みになった)
 
@@ -46,7 +49,7 @@ use tetrisai_core::Rules;
 use tetrisai_engine::{OpeningMode, OpeningTracker, Weights};
 
 /// 調整する重みの名前(Weights のフィールド。配列は [添字])。
-const NAMES: [&str; 59] = [
+const NAMES: [&str; 61] = [
     "cell_coveredness",
     "holes",
     "row_transitions",
@@ -109,6 +112,9 @@ const NAMES: [&str; 59] = [
     "ren_cut",
     "tsd_stock",
     "tsd_low_fire",
+    // 【2026-11-15・ユーザー「左右どちらかを3列高く積んで C4W か通常の火力構築かを選べるのが勝ちパターン」】片側3列の点と、壁の穴の減点
+    "side_lead",
+    "c4w_wall_hole",
 ];
 
 fn get_params(w: &Weights) -> Vec<f64> {
@@ -172,6 +178,8 @@ fn get_params(w: &Weights) -> Vec<f64> {
         w.ren_cut,
         w.tsd_stock,
         w.tsd_low_fire,
+        w.side_lead,
+        w.c4w_wall_hole,
     ];
     v.iter().map(|&x| x as f64).collect()
 }
@@ -228,6 +236,8 @@ fn set_params(w: &mut Weights, v: &[f64]) {
     w.ren_cut = f(56);
     w.tsd_stock = f(57);
     w.tsd_low_fire = f(58);
+    w.side_lead = f(59);
+    w.c4w_wall_hole = f(60);
 }
 
 /// 調整した値 `theta` から重みを作る。`rush_profile` なら、早撃ちの間だけ使う重み一式(`Weights::rush`)に入れる(2026-11-09)。
@@ -320,6 +330,7 @@ fn main() {
         block_margin: num("--block-margin", 0.0) as u32,
         timed: args.iter().any(|a| a == "--timed"),
         time_pct: [100, num("--vs-time-pct", 100.0) as u32],
+        midhold: [0, 0],
     };
 
     let base = match get("--init") {
@@ -335,7 +346,19 @@ fn main() {
         get_params(&base)
     };
     let scale: Vec<f64> = start_params.iter().map(|x| x.abs().max(0.5)).collect();
-    let movable: Vec<bool> = NAMES.iter().map(|n| only.as_ref().is_none_or(|o| o.iter().any(|x| x == n))).collect();
+    let fixed: Vec<String> = get("--fix").map(|s| s.split(',').map(|x| x.trim().to_string()).collect()).unwrap_or_default();
+    for n in &fixed {
+        assert!(NAMES.contains(&n.as_str()), "--fix の名前が無い: {n}");
+    }
+    let movable: Vec<bool> = NAMES
+        .iter()
+        .map(|n| only.as_ref().is_none_or(|o| o.iter().any(|x| x == n)) && !fixed.iter().any(|x| x == n))
+        .collect();
+    let guard_tsd = args.iter().any(|a| a == "--guard-tsd");
+    if guard_tsd {
+        assert!(keeps_tsd_slot(&build(&base, &start_params, rush_profile, counter_profile)), "--guard-tsd: 最初の重みで TSD の局面が崩れている");
+    }
+    let mut rejected = 0usize;
 
     // 続きから再開
     let state_path = out.join("state.json");
@@ -455,8 +478,11 @@ fn main() {
         let (pw, mw, draws, pieces) = tally.into_inner().unwrap();
         let score = (pw as f64 - mw as f64) / games as f64;
         let lr = learning_rate(lr0, k);
-        for i in 0..theta.len() {
-            theta[i] += lr * shift[i] * score;
+        let candidate: Vec<f64> = theta.iter().zip(&shift).map(|(t, s)| t + lr * s * score).collect();
+        if guard_tsd && !keeps_tsd_slot(&build(&base, &candidate, rush_profile, counter_profile)) {
+            rejected += 1;
+        } else {
+            theta = candidate;
         }
         k += 1;
 
@@ -471,7 +497,7 @@ fn main() {
             let mean = recent.iter().sum::<f64>() / recent.len() as f64;
             recent.clear();
             println!(
-                "反復 {k}: 経過 {:.0} 分、直近10回の |勝ち越し| 平均 {mean:.3}、1局あたり {avg_pieces:.0} 手、ずらし幅 {c:.3}",
+                "反復 {k}: 経過 {:.0} 分、直近10回の |勝ち越し| 平均 {mean:.3}、1局あたり {avg_pieces:.0} 手、ずらし幅 {c:.3}、捨てた更新 {rejected}",
                 started.elapsed().as_secs_f64() / 60.0
             );
         }
@@ -481,6 +507,25 @@ fn main() {
     }
     save(&out, k, &build(&base, &theta, rush_profile, counter_profile), &theta);
     println!("終了: 反復 {k}、経過 {:.1} 時間", started.elapsed().as_secs_f64() / 3600.0);
+}
+
+/// 「B2B が切れていても TSD の溝を掘り REN で崩さない」局面で、幅 8・64・1024 のどれでも T を TSD に使うか
+/// (crates/engine/src/search.rs のテスト「b2bの重みはb2bが切れていてもtsdの溝を掘りrenで崩さない」と同じ局面。2026-11-16)
+fn keeps_tsd_slot(w: &Weights) -> bool {
+    use tetrisai_core::{Board, Piece, PlayerState, Spin};
+    use tetrisai_engine::{search, Root, SearchOptions};
+    let board = Board::from_rows(&[
+        "#.........", "####...###", "#####..###", "####...###", "#####.####", "#########.",
+        "#######.##", "####.#####", "####.#####", "####.#####", "####.#####", "####.#####",
+    ]);
+    let mut state = PlayerState::new(board);
+    state.back_to_back = false;
+    let root = Root { state, hold: Some(Piece::Z), queue: vec![Piece::T, Piece::S, Piece::L, Piece::I, Piece::J, Piece::Z], ..Default::default() };
+    [8, 64, 1024].iter().all(|&width| {
+        let Some(r) = search(&root, &SearchOptions { width, max_depth: 6, speculate: false }, w, &Rules::ppt2(), &|| false) else { return false };
+        let first = r.candidates[0].mv.placement;
+        (first.location.piece, first.spin) == (Piece::T, Spin::Full)
+    })
 }
 
 /// 途中経過(state.json)と、今の重み(latest.toml と、反復回数付きの控え)を保存する。
