@@ -43,6 +43,16 @@
 target/release/tetrisai-arena.exe --games 256 --a-weights config/weights/b2b.toml --a-opening td --block-margin 1 --timed --threads 12
 ```
 
+### Kain
+
+`kain` は、Rydia に C-Spin(TST→TSD)の屋根を作る読み(`c_spin_roof = 1`)を足した重みです(2026-12-08、v1.1.0)。
+5〜6手の探索では C-Spin が完成しないので、屋根まで置いてあり残りを3つまでのミノで埋め切れる骨組みに点を付け、屋根の下の T の空きを穴として数えないようにしています。
+
+- 対戦シミュレーター(開幕 `td`・Cold Clear 2 の思考 100ms・同じミノ列で1000局): Kain 74.4%・Rydia 70.9%(引き分けを除く。差は揺れの範囲で、同程度の強さ)
+- TST は1局あたり 1.0 → 1.1 回に増えます
+
+開幕は `td` で使います(`--opening td+style=kain`)。
+
 ### Rydia
 
 `rydia` は、B2B 重視(`b2b`)から始めて、新しい規則で KasugAI どうしの自己対戦(SPSA)で調整した重みです(2026-12-01)。
@@ -113,7 +123,7 @@ target/release/tetrisai-bot.exe --config config/weights/run16.toml --opening no_
 
 `--opening` の値は `default`・`random`・`no_c4w`(開幕C4Wを除く)・`td`・`tsd`・`seed3`・`pco`(開幕パフェ)・`ban_c4w`(開幕も中盤も C4W を組まない。相手の C4W には早撃ちで答える)です。
 
-細かく選ぶ時は「`td+tsd+seed3+pco`」のように開幕を `+` でつなぎます(対局ごとに均等に選ぶ。`pco` は組める見込みがあれば先に狙う。何も選ばない時は `plain`)。`no_mid_c4w` を足すと中盤も C4W を使いません(開幕C4W を選んだ局を除く)。`style=名前` を足すと、`--config` と同じフォルダの `styles.toml` で引いた重み(`standard` は run16、`b2b` は B2B 重視、`rydia` は Rydia)を `--config` の代わりに読みます(例: `--opening td+tsd+no_mid_c4w+style=b2b`)。ほかのオプションは `crates/bot/src/main.rs` の先頭に書いてあります。
+細かく選ぶ時は「`td+tsd+seed3+pco`」のように開幕を `+` でつなぎます(対局ごとに均等に選ぶ。`pco` は組める見込みがあれば先に狙う。何も選ばない時は `plain`)。`no_mid_c4w` を足すと中盤も C4W を使いません(開幕C4W を選んだ局を除く)。`style=名前` を足すと、`--config` と同じフォルダの `styles.toml` で引いた重み(`standard` は run16、`b2b` は B2B 重視、`rydia` は Rydia、`kain` は Kain)を `--config` の代わりに読みます(例: `--opening td+tsd+no_mid_c4w+style=b2b`)。ほかのオプションは `crates/bot/src/main.rs` の先頭に書いてあります。
 
 [UED](https://github.com/fiss-vinbows/Universal_Engine_Dock) には KasugAI の bot と重みが同梱されています。新しい版は [Releases](https://github.com/fiss-vinbows/Tetris-KasugAI/releases) に、UED に登録して使う思考エンジンとして置いています(v1.0.0 から。それより前は TBA のプラグインでした)。zip の中の README.txt の手順で、UED の「エンジンの登録…」から同梱の KasugAI を差し替えます。配布物は `python tools/package_engine.py <版> <コードネーム>` で作ります。
 
@@ -127,6 +137,7 @@ target/release/tetrisai-bot.exe --config config/weights/run16.toml --opening no_
 | `config/weights/run16_rush.toml` | 相手が C4W を目指したら、C4W で対抗せずに攻撃で潰す(早撃ち) |
 | `config/weights/cc2_c4w.toml` | 開幕 `seed3` で Cold Clear 2 と戦う専用(run16 から CC2 相手に自動調整) |
 | `config/weights/rydia.toml` | Rydia(b2b から新しい規則の自己対戦で調整。開幕 `td` で使う) |
+| `config/weights/kain.toml` | Kain(Rydia + C-Spin の屋根の読み。開幕 `td` で使う。v1.1.0 のおすすめ) |
 
 古い重みも、調べた時の記録として残しています。どれが何かは各ファイルの先頭にあります。
 

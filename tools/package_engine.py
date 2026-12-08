@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 # 配る重み(打ち方の名前 → ファイル)。先頭が、登録の時に「評価の重み」で渡すおすすめ
-STYLES = {"rydia": "rydia.toml", "b2b": "b2b.toml", "standard": "run16.toml"}
+STYLES = {"kain": "kain.toml", "rydia": "rydia.toml", "b2b": "b2b.toml", "standard": "run16.toml"}
 
 
 def main() -> None:
