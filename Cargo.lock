@@ -318,7 +318,7 @@ dependencies = [
 
 [[package]]
 name = "tetrisai-arena"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "rand",
  "serde",
@@ -340,7 +340,7 @@ dependencies = [
 
 [[package]]
 name = "tetrisai-bot"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "serde_json",
  "tetrisai-core",
@@ -350,7 +350,7 @@ dependencies = [
 
 [[package]]
 name = "tetrisai-core"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "rand",
  "serde",
@@ -359,7 +359,7 @@ dependencies = [
 
 [[package]]
 name = "tetrisai-engine"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "serde",
  "serde_json",

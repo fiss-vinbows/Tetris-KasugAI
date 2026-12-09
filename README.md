@@ -43,6 +43,18 @@
 target/release/tetrisai-arena.exe --games 256 --a-weights config/weights/b2b.toml --a-opening td --block-margin 1 --timed --threads 12
 ```
 
+### Rocbouquet
+
+`rocbouquet` は、Kain にテトリスの井戸の列の位置の減点を足した重みです(2026-12-09、v1.2.0)。
+井戸が端の列だと、井戸の上に T の溝を作る TSD ドネイトが組めません。端から2列目だと、外側の1列が幅1の溝になり、テトリスに使う I と取り合います。
+そこで、井戸(一番低い列)が端の列なら `well_edge = -1`、端から2列目なら `well_second = -0.5` を、井戸の深さ1段ごと(4段まで)に付け、井戸を端から3〜5列目に寄せています。
+
+- 対戦シミュレーター(開幕 `td`・Cold Clear 2 の思考 100ms・同じミノ列で1000局): Rocbouquet 74.9%・Kain 74.8%(引き分けを除く。強さは同じ)
+- TSD は1局あたり 3.35 → 3.68 回に増え、テトリスは 4.41 → 4.22 回に減ります
+- 減点を倍(`-2`・`-1`)にすると、同時に測った Kain より 2.1点低く出ました(70.3%・72.4%)
+
+開幕は `td` で使います(`--opening td+style=rocbouquet`)。
+
 ### Kain
 
 `kain` は、Rydia に C-Spin(TST→TSD)の屋根を作る読み(`c_spin_roof = 1`)を足した重みです(2026-12-08、v1.1.0)。
@@ -123,7 +135,7 @@ target/release/tetrisai-bot.exe --config config/weights/run16.toml --opening no_
 
 `--opening` の値は `default`・`random`・`no_c4w`(開幕C4Wを除く)・`td`・`tsd`・`seed3`・`pco`(開幕パフェ)・`ban_c4w`(開幕も中盤も C4W を組まない。相手の C4W には早撃ちで答える)です。
 
-細かく選ぶ時は「`td+tsd+seed3+pco`」のように開幕を `+` でつなぎます(対局ごとに均等に選ぶ。`pco` は組める見込みがあれば先に狙う。何も選ばない時は `plain`)。`no_mid_c4w` を足すと中盤も C4W を使いません(開幕C4W を選んだ局を除く)。`style=名前` を足すと、`--config` と同じフォルダの `styles.toml` で引いた重み(`standard` は run16、`b2b` は B2B 重視、`rydia` は Rydia、`kain` は Kain)を `--config` の代わりに読みます(例: `--opening td+tsd+no_mid_c4w+style=b2b`)。ほかのオプションは `crates/bot/src/main.rs` の先頭に書いてあります。
+細かく選ぶ時は「`td+tsd+seed3+pco`」のように開幕を `+` でつなぎます(対局ごとに均等に選ぶ。`pco` は組める見込みがあれば先に狙う。何も選ばない時は `plain`)。`no_mid_c4w` を足すと中盤も C4W を使いません(開幕C4W を選んだ局を除く)。`style=名前` を足すと、`--config` と同じフォルダの `styles.toml` で引いた重み(`standard` は run16、`b2b` は B2B 重視、`rydia` は Rydia、`kain` は Kain、`rocbouquet` は Rocbouquet)を `--config` の代わりに読みます(例: `--opening td+tsd+no_mid_c4w+style=b2b`)。ほかのオプションは `crates/bot/src/main.rs` の先頭に書いてあります。
 
 [UED](https://github.com/fiss-vinbows/Universal_Engine_Dock) には KasugAI の bot と重みが同梱されています。新しい版は [Releases](https://github.com/fiss-vinbows/Tetris-KasugAI/releases) に、UED に登録して使う思考エンジンとして置いています(v1.0.0 から。それより前は TBA のプラグインでした)。zip の中の README.txt の手順で、UED の「エンジンの登録…」から同梱の KasugAI を差し替えます。配布物は `python tools/package_engine.py <版> <コードネーム>` で作ります。
 
@@ -138,6 +150,7 @@ target/release/tetrisai-bot.exe --config config/weights/run16.toml --opening no_
 | `config/weights/cc2_c4w.toml` | 開幕 `seed3` で Cold Clear 2 と戦う専用(run16 から CC2 相手に自動調整) |
 | `config/weights/rydia.toml` | Rydia(b2b から新しい規則の自己対戦で調整。開幕 `td` で使う) |
 | `config/weights/kain.toml` | Kain(Rydia + C-Spin の屋根の読み。開幕 `td` で使う。v1.1.0 のおすすめ) |
+| `config/weights/rocbouquet.toml` | Rocbouquet(Kain + 井戸の列の位置の減点。開幕 `td` で使う。v1.2.0 のおすすめ) |
 
 古い重みも、調べた時の記録として残しています。どれが何かは各ファイルの先頭にあります。
 

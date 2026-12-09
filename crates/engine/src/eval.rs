@@ -216,6 +216,15 @@ pub struct Weights {
     /// 【2026-12-07・ユーザー「TST→TSD の C-Spin まで読めるようにして。屋根を作る読みだけを入れた方がいいかもしれません」】
     #[serde(default)]
     pub c_spin_roof: f32,
+    /// テトリスの井戸(一番低い列)が端の列にある時、井戸の深さ1段あたり(4段まで)。
+    /// 【2026-12-08・ユーザー「端に I を入れてテトリス消しをするのは積みやすいが TSD ドネイトを作れない。
+    /// テトリス消しと TSD を両立するのにふさわしい場所は端から3列目〜5列目」】T の軸は端の列に置けない
+    #[serde(default)]
+    pub well_edge: f32,
+    /// テトリスの井戸が端から2列目にある時、井戸の深さ1段あたり(4段まで)。外側の1列が幅1の溝になり、
+    /// テトリスに使う I とその1列を埋める I を取り合う
+    #[serde(default)]
+    pub well_second: f32,
 
     // ---- 序盤(2026-11-01。opening.rs) ----
     /// 序盤にテンプレを選んだとき、図どおりの手(図のマスへ図と同じミノを置く)1手あたり。
@@ -457,6 +466,8 @@ impl Default for Weights {
             imperial_cross: 0.0,
             slot_relief: false,
             c_spin_roof: 0.0,
+            well_edge: 0.0,
+            well_second: 0.0,
             template_piece: 8.0,
             opening_tsd: 12.0,
             template_bonus_only: false,
@@ -643,6 +654,15 @@ pub fn evaluate(w: &Weights, rules: &Rules, board: &Board, back_to_back: bool, c
         board.cols.iter().enumerate().filter(|&(x, _)| x != well_x).fold(!0u64, |acc, (_, &c)| acc & c);
     let depth = (full_except_well >> well_h).trailing_ones();
     e += w.tetris_well_depth * depth as f32;
+    // 井戸の列の位置(端の列・端から2列目は TSD ドネイトと両立しにくい)
+    if depth > 0 {
+        let d = depth.min(4) as f32;
+        match well_x.min(WIDTH - 1 - well_x) {
+            0 => e += w.well_edge * d,
+            1 => e += w.well_second * d,
+            _ => {}
+        }
+    }
 
     // 高さ(予告の分を上乗せ)
     e += w.pending_garbage * garbage.pending as f32;
@@ -930,6 +950,22 @@ mod tests {
         assert_eq!(ren_cut_value(&w, 3, 0, &well, ren_pressure(&w, 0, &small)), 0.0, "相手の次の攻撃が小さい");
         let ren = BattleContext { opponent_cancel: 1, ..BattleContext::default() };
         assert_eq!(ren_cut_value(&w, 3, 0, &well, ren_pressure(&w, 0, &ren)), -4.0, "相手が REN の途中");
+    }
+
+    #[test]
+    fn 井戸の列の位置で減点する() {
+        let w = Weights { well_edge: -2.0, well_second: -1.0, ..Weights::default() };
+        let base = Weights::default();
+        let ctx = EvalContext::default();
+        let diff = |rows: &[&str]| {
+            let b = Board::from_rows(rows);
+            evaluate(&w, &rules(), &b, false, &ctx) - evaluate(&base, &rules(), &b, false, &ctx)
+        };
+        assert!((diff(&["#########."; 3]) - -6.0).abs() < 1e-5, "端の列・深さ3");
+        assert!((diff(&[".#########"; 5]) - -8.0).abs() < 1e-5, "左の端も同じ。深さは4段まで");
+        assert!((diff(&["########.#"; 2]) - -2.0).abs() < 1e-5, "端から2列目・深さ2");
+        assert_eq!(diff(&["#######.##"; 4]), 0.0, "端から3列目は減点しない");
+        assert_eq!(diff(&["####.#####"; 4]), 0.0, "中央も減点しない");
     }
 
     #[test]
