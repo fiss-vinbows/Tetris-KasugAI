@@ -3,6 +3,7 @@
 # 出発点は b2b.toml。KasugAI どうしの SPSA(第168世代から)で調整した
 # ren_cut_calm = true(REN を切る減点を、追撃が来そうな時だけにする。相殺の後も REN を続ける癖の修正)は、UED に同梱した Rydia と
 # 対戦学習室(規則 real-2026-12-02)に合わせた。CC2 相手の 256局(段階2の測定と同じ種)で 68.2%
+codename = "Rydia"  # bot は「KasugAI_Rydia」と名乗る(ネームプレートに出る)
 cell_coveredness = -0.8677979111671448
 max_cell_covered_height = 6
 holes = -2.54880952835083

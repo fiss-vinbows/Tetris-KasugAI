@@ -261,6 +261,15 @@ fn generate_safe(board: &Board, piece: Piece, spawn: Spawn, margin: u32, out: &m
 
 /// 探索する。`cancelled` が true を返したら途中でやめて None を返す。
 /// 置ける手が1つも無い(負け)ときも None。
+/// この手が TST(Tスピンで3ライン消し)か
+fn is_tst(state: &PlayerState, mv: &Move, rules: &Rules) -> bool {
+    if mv.placement.location.piece != Piece::T || mv.placement.spin != tetrisai_core::Spin::Full {
+        return false;
+    }
+    let mut after = *state;
+    after.apply(&mv.placement, rules).lines == 3
+}
+
 pub fn search(
     root: &Root,
     options: &SearchOptions,
@@ -369,6 +378,17 @@ pub fn search(
                 _ => Vec::new(),
             };
             let template_only = !allowed.is_empty();
+            // 【2026-12-13・ユーザー「TSTドネイトはできたらすぐ発火したほうがいい」】1手目で TST を撃てるなら TST だけを考える
+            // (`Weights::tst_fire_now`)。序盤のテンプレの間は図の手順に任せる
+            let tst_only = depth == 0
+                && weights.tst_fire_now
+                && !matches!(root.opening, Opening::Template(_))
+                && options_here[..count].iter().any(|&(piece, _, _)| {
+                    piece == Piece::T && {
+                        generate_safe(&parent.state.board, piece, spawn, weights.spawn_margin, &mut moves);
+                        moves.iter().any(|mv| is_tst(&parent.state, mv, rules))
+                    }
+                });
             for &(piece, hold, next) in &options_here[..count] {
                 generate_safe(&parent.state.board, piece, spawn, weights.spawn_margin, &mut moves);
                 for mv in &moves {
@@ -376,6 +396,9 @@ pub fn search(
                         continue;
                     }
                     let off_template = template_only && !allowed.contains(&mv.placement);
+                    if tst_only && !is_tst(&parent.state, mv, rules) {
+                        continue;
+                    }
                     let prior = if depth == 0 && !root.root_prior.is_empty() {
                         match root.root_prior.iter().find(|(p, _)| *p == mv.placement) {
                             Some(&(_, b)) => b,

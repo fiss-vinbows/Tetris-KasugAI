@@ -142,6 +142,7 @@ fn main() {
     // 相手の C4W に「C4W で対抗」せず「早撃ち」で答える
     // 【2026-11-14・ユーザー「間に合わない場合は火力をため込んで相殺して迎え撃つ方針を考えたい」】迎え撃ちの重み一式([counter])が
     // あれば、早撃ちの代わりに迎え撃ちにする
+    let name = engine_name(&weights); // TBP の info で名乗る名前(重みは探索のスレッドへ移すので先に作る)
     let has_counter = weights.counter.is_some();
     // 【2026-11-14・ユーザー「C4Wにおいて相手より5RENの差…がついていると押し切られるので別な方針で迎撃してください」】
     // 相手の REN がこちらより rival_ren_gap 以上多ければ、C4W で張り合わずに迎え撃つ(相手の REN は盤面の変わり方から数える)
@@ -178,7 +179,9 @@ fn main() {
     };
     send(json!({
         "type": "info",
-        "name": "KasugAI",
+        // 【2026-12-13・ユーザー「ネームプレートについて KasugAIの後ろに_コードネーム名としたい」】重みにコードネームがあれば
+        // 「KasugAI_Rydia」のように名乗る(UED はこの名前をネームプレートに出す)
+        "name": name,
         "version": env!("CARGO_PKG_VERSION"),
         "author": "fiss-vinbows",
         "features": [],
@@ -516,6 +519,11 @@ fn arg_value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(|s| s.as_str())
 }
 
+/// TBP の info で名乗る名前。重みにコードネームがあれば「KasugAI_コードネーム」
+fn engine_name(weights: &Weights) -> String {
+    if weights.codename.is_empty() { "KasugAI".to_string() } else { format!("KasugAI_{}", weights.codename) }
+}
+
 /// 打ち方の名前(`--opening` の `style=名前`)から、重みのファイルの場所を引く(2026-11-14)。
 /// `--config` と同じフォルダの `styles.toml`(「名前 = "ファイル名"」)を読む。知らない名前・読めない時はエラー。
 fn style_weights(config: Option<&str>, name: &str) -> Result<String, String> {
@@ -643,6 +651,25 @@ mod tests {
             let path = style_weights(real.to_str(), name).unwrap();
             load_weights(Some(&path)).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
+    }
+
+    #[test]
+    fn コードネームのある重みはkasugai_コードネームと名乗る() {
+        // 【2026-12-13・ユーザー「KasugAI_Rydia のようにしたい」】ネームプレートに出る名前
+        let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/weights/run16.toml");
+        for (style, name) in [
+            ("standard", "KasugAI"),
+            ("b2b", "KasugAI"),
+            ("rydia", "KasugAI_Rydia"),
+            ("kain", "KasugAI_Kain"),
+            ("rocbouquet", "KasugAI_Rocbouquet"),
+            ("edge", "KasugAI_Edge"),
+        ] {
+            let path = style_weights(real.to_str(), style).unwrap();
+            let w = load_weights(Some(&path)).unwrap_or_else(|e| panic!("{style}: {e}"));
+            assert_eq!(engine_name(&w), name, "{style}");
+        }
+        assert_eq!(engine_name(&Weights::default()), "KasugAI");
     }
 
     #[test]

@@ -517,3 +517,41 @@ fn 構想_対抗ではc4wを貯める() {
     assert!(steps.iter().all(|&(_, _, lines)| lines == 0), "撃ってしまった: {steps:?}");
     assert_eq!(tetrisai_engine::shape::center_well_seed(&end.board), 3, "{}", board_text(&end.board));
 }
+
+/// 【2026-12-13・ユーザー「TSTドネイトはできたらすぐ発火したほうがいい。残したままにするとせり上がったときに危険になるのと
+/// テトリス消しを両立しないから」】TST を撃てる局面で予告が来ていて相手が高くても(相殺外しをしたくなる局面でも)、
+/// `tst_fire_now` ならすぐ TST を撃つ。縛りが無いと、どの重みも O などを先に置いて TST を後に回していた。
+#[test]
+fn tstを撃てるならすぐ撃つ() {
+    // 「構想_c_spinでtstからtsdを撃つ」と同じ盤面(TST の溝がある)
+    let board = Board::from_rows(&[
+        "##........", "##..#..#..", "####...###", "####.#####", "####..####", "####.#####", "#####.####",
+    ]);
+    let rows: Vec<String> = (0..17).map(|i| (0..10).map(|x| if x == (i * 3) % 10 { '.' } else { '#' }).collect()).collect();
+    let opponent = Board::from_rows(&rows.iter().map(|r| r.as_str()).collect::<Vec<_>>());
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/weights/");
+    let load = |name: &str| -> Weights { toml::from_str(&std::fs::read_to_string(format!("{dir}{name}.toml")).unwrap()).unwrap() };
+    let edge = load("edge");
+    assert!(edge.tst_fire_now && edge.counter.as_ref().is_none_or(|c| c.tst_fire_now), "Edge の重みで tst_fire_now が入っていない");
+    let mut list = vec![("既定".to_string(), Weights::default()), ("edge".to_string(), edge)];
+    for name in ["b2b", "run16", "rydia", "kain", "rocbouquet"] {
+        list.push((name.to_string(), load(name)));
+    }
+    for (hold, queue) in [(None, vec![Piece::T, Piece::O, Piece::I, Piece::L, Piece::J]), (Some(Piece::T), vec![Piece::O, Piece::I, Piece::L, Piece::J, Piece::S])] {
+        let root = Root {
+            state: PlayerState::new(board),
+            hold,
+            queue,
+            incoming: vec![tetrisai_engine::IncomingGarbage { lines: 2, delay: 0 }],
+            opponent: Some(tetrisai_engine::Opponent { board: opponent, incoming: 0, gauge: 0, back_to_back: false }),
+            ..Default::default()
+        };
+        for (name, weights) in &list {
+            let w = Weights { tst_fire_now: true, ..weights.clone() };
+            let (_, clears) = first_move_clears(&root, &w);
+            assert_eq!(clears[0], (Piece::T, Spin::Full, 3), "{name} HOLD{hold:?}: すぐ TST を撃っていない: {clears:?}");
+        }
+        let (_, clears) = first_move_clears(&root, &list[1].1);
+        assert_eq!(clears[0], (Piece::T, Spin::Full, 3), "Edge の重みそのままで HOLD{hold:?}: {clears:?}");
+    }
+}

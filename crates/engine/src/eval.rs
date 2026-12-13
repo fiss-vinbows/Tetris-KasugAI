@@ -56,6 +56,14 @@ pub struct Weights {
     pub perfect_clear: f32,
     /// パフェのときは消し方の点を数えない
     pub perfect_clear_override: bool,
+    /// true なら、今のミノか HOLD で TST を撃てる時は、1手目に必ず撃つ(序盤のテンプレの間を除く)。
+    /// 【2026-12-13・ユーザー「TSTドネイトはできたらすぐ発火したほうがいい。残したままにするとせり上がったときに危険になるのと
+    /// テトリス消しを両立しないから」】相殺外しで TST を後の手に回すと、せり上がりで危なくなり、溝を残すとテトリスも組めない。
+    /// 書かなければ既定値(false。それまでの版の重みの動きを変えない)。Edge(v1.2.1)の重みで true にした
+    pub tst_fire_now: bool,
+    /// この重みのコードネーム(Rydia・Kain など。無ければ空)。bot は TBP の info の名前を「KasugAI_コードネーム」にし、
+    /// UED はそれをネームプレートに出す(2026-12-13・ユーザー「KasugAIの後ろに_コードネーム名としたい」)。探索には使わない
+    pub codename: String,
 
     // ---- 独自の項目 ----
     /// ソフトドロップの区間数1つあたり(TBA の難度 ◎○△ と同じ数え方)
@@ -417,6 +425,8 @@ impl Default for Weights {
             combo_attack: 1.5,
             perfect_clear: 15.0,
             perfect_clear_override: true,
+            tst_fire_now: false,
+            codename: String::new(),
             soft_drop_section: -0.5,
             mid_air_stop: -1.5,
             pending_garbage: -0.1,
