@@ -117,6 +117,61 @@ pub struct Weights {
     /// 場合は組みなおす。すぐ来る見込みがある場合は現状にするか C4W をやめて通常形に戻す」】実機(12/01、Rydia 対 CC2)で、
     /// 予告があって始めた REN 72回のうち50回は、打ち消しきった後も2手以上続けていた。`ren_cut` が予告の有無にかかわらず
     /// REN を切る手を減点していたため
+    /// 中あけの行(下からつながった `shape::center_well_rows_connected`)が `c4w_fill_rows` 行以上ある時に、消さない手でその行を
+    /// 減らした(真ん中を埋めた)1行あたり。
+    /// 【2026-12-13・ユーザー「せっかく十分な高さのC4Wの積み込みができていたのに真ん中を埋めてテトリス消しに変更するのはどうかと
+    /// 思います」】実機(debug_log_20261213_193353、Edge 対 CC2)の557手目で9段の C4W を組んだのに、真ん中を埋めてテトリスと
+    /// TSD に作り替えていた。558手目の局面を読ませると、探索の幅や予告にかかわらず埋める筋を選んだ(B2B の攻撃の点が REN を上回る)
+    #[serde(default)]
+    pub c4w_fill: f32,
+    /// `c4w_fill` を効かせる、置く前の中あけの行数(0 なら 4)
+    #[serde(default)]
+    pub c4w_fill_rows: u32,
+    /// C4W を組むか・撃つかを「組み切るまでの安全度」で決める(`c4w_safe`)。true なら `c4w_max_height`・`c4w_max_garbage` の
+    /// 決まった線の代わりに使い、`c4w_fill`・`c4w_early_fire` も安全な時だけ効かせる。
+    /// 【2026-12-14・ユーザー「C4Wを狙う上で重要なのは高さもあるが組み切るまでの安全度で判断するようにしたい」】
+    /// 実機(debug_log_20261214_191756、c4w_fill −2 の試し)で、せり上がった直後に高さの足りない C4W を撃ち始めていた。
+    /// c4w_fill が、危ない時に別の形へ移る手まで減点していたため
+    #[serde(default)]
+    pub c4w_safety: bool,
+    /// 組み切るまでの安全度の余裕(段)。高さ + 予告 + 相手がすぐ撃てる攻撃 + 組み切るまでに積む行数 + この値が 20 以下なら安全
+    #[serde(default)]
+    pub c4w_safety_margin: u32,
+    /// 「組み切った」とみなす中あけの行数(0 なら 8)
+    #[serde(default)]
+    pub c4w_target_rows: u32,
+    /// 組み切る前に、安全なのに REN を撃ち始めた手の、足りない行1行あたり(`c4w_safety` の時だけ)
+    #[serde(default)]
+    pub c4w_early_fire: f32,
+    /// C4W の中の TSD ドネイト(`shape::c4w_donate`)がある形。true の `c4w_donate_rows` と合わせて使う。
+    /// 【2026-12-14・ユーザー「C4Wを組む上での理想形は真ん中の2列のどちらかが空いている種3です。この形ならSまたはZミノを置くと
+    /// Tスピンのドネイトが作れます。相手の攻撃に相殺を当てることでC4W積み込みを継続できる可能性が上がります」】
+    #[serde(default)]
+    pub c4w_donate: f32,
+    /// true なら、ドネイトがある時の中あけの行・REN の火力・種を、TSD を撃った後の盤面で数える(ドネイトのミノで中あけが
+    /// 減ったように見えて C4W の点が下がるのを防ぐ)。`c4w_fill`・`c4w_early_fire` の行数も同じ
+    #[serde(default)]
+    pub c4w_donate_rows: bool,
+    /// `c4w_donate` を付ける、相手がすぐ撃てる攻撃の見積もり(`opponent_threat`)の下限(0 なら 4)。
+    /// 【2026-12-14・ユーザー「相手がすぐ撃てる時だけ」】ドネイトは C4W の行を使うので、相殺が要りそうな時だけ作る
+    #[serde(default)]
+    pub c4w_donate_threat: u32,
+    /// 予告が無いのに、C4W の中の TSD ドネイトを撃った手(ドネイトは相殺のために予告が来るまで取っておく)
+    #[serde(default)]
+    pub c4w_donate_early: f32,
+    /// 種3の空きが真ん中2列にある形(`shape::c4w_seed_mid`。S・Z を置けばドネイトが作れる)
+    #[serde(default)]
+    pub c4w_seed_mid: f32,
+    /// 相殺を外して受けてから撃つのが得になる、相手の危なさ(相手の高さ + 相手への予告)の下限。これより低い時は、
+    /// 相殺した攻撃1行にも、届けた攻撃と同じ `attack_sent_danger` の点を付ける(受けてから撃っても得にならない)。0 なら使わない。
+    /// 【2026-12-13・ユーザー「相殺外しは相手の高さが15段以上になってテトリス用井戸がないときに役に立ちます。相手のTSDに相殺せず
+    /// カウンターで打ち込むと窒息しうる構想です」】実機で、せり上がりを受けた直後に2行以上消した54回のうち51回は相手が15段未満だった
+    #[serde(default)]
+    pub dodge_min_height: u32,
+    /// true なら、相手にテトリス用の井戸(`shape::tetris_well_rows` が4行以上)がある時も、相殺外しを得にしない
+    /// (相手は届いたおじゃまをテトリスで掘って返せるので、窒息させにくい)
+    #[serde(default)]
+    pub dodge_needs_no_well: bool,
     #[serde(default)]
     pub ren_cut_calm: bool,
     /// `ren_cut_calm` で「追撃が来そう」とみなす、相手が次に撃てる攻撃の見積もり(`opponent_threat`)の行数(0 なら 4)
@@ -351,6 +406,8 @@ pub struct EvalContext {
     pub strategy: Strategy,
     /// C4W を使わない(中あけの項目を使わない。`Root::no_c4w`。2026-11-13)
     pub no_c4w: bool,
+    /// 相手が次に撃てる攻撃の見積もり(`BattleContext::opponent_threat`。`c4w_safe` で使う。2026-12-14)
+    pub opponent_threat: u32,
 }
 
 /// 相手の情報から作る、評価に使う値(探索の最初に1回だけ計算する)。
@@ -374,6 +431,8 @@ pub struct BattleContext {
     pub opponent_cancel: u32,
     /// 自分の危なさ(探索の最初の盤面の高さ + 予告の行数。`Weights::cancel_danger` で使う。2026-11-15)
     pub own_danger: u32,
+    /// 相手にテトリス用の井戸がある(`shape::tetris_well_rows` が4行以上。`Weights::dodge_needs_no_well` で使う。2026-12-13)
+    pub opponent_tetris_well: bool,
 }
 
 /// 相手の次の1手が、届いた攻撃を打ち消す行数の見積もり。相手の攻撃ゲージ(REN の攻撃の合計)から REN 数を逆算し、
@@ -443,6 +502,19 @@ impl Default for Weights {
             spawn_margin: 0,
             ren_cut: 0.0,
             ren_cut_calm: false,
+            c4w_fill: 0.0,
+            c4w_fill_rows: 0,
+            c4w_safety: false,
+            c4w_safety_margin: 0,
+            c4w_target_rows: 0,
+            c4w_early_fire: 0.0,
+            c4w_donate: 0.0,
+            c4w_donate_rows: false,
+            c4w_donate_threat: 0,
+            c4w_donate_early: 0.0,
+            c4w_seed_mid: 0.0,
+            dodge_min_height: 0,
+            dodge_needs_no_well: false,
             ren_cut_threat: 0,
             ren_threat_overflow: 0.0,
             pivot_opening_rows: 0,
@@ -577,6 +649,8 @@ pub fn evaluate(w: &Weights, rules: &Rules, board: &Board, back_to_back: bool, c
     // 【2026-11-14・ユーザー「せり上がりが8段以上でC4Wを目指すのはやめてほしい」】おじゃまが多くせり上がった時も組まない
     let garbage_rows = if w.c4w_garbage_dig_free { shape::garbage_rows_walled(board) } else { shape::garbage_rows(board) };
     let too_high = too_high || (w.c4w_max_garbage > 0 && garbage_rows + garbage.extra_height >= w.c4w_max_garbage);
+    // 【2026-12-14・ユーザー】決まった線の代わりに、組み切るまでの安全度で決める
+    let too_high = if w.c4w_safety { !c4w_safe(w, board, garbage.extra_height, ctx.opponent_threat) } else { too_high };
     // 壁の穴は、高さやおじゃまの上限で C4W の評価を切った後も減点する(高い盤面で撃つ REN が壁の欠けで切れないように)
     if w.c4w_wall_hole != 0.0 && !ctx.opening && !ctx.no_c4w && !ctx.strategy.avoids_c4w() {
         e += w.c4w_wall_hole * shape::c4w_wall_holes(board) as f32;
@@ -708,6 +782,20 @@ pub fn evaluate(w: &Weights, rules: &Rules, board: &Board, back_to_back: bool, c
 /// 中あけの項目(中あけの行・左右の差・空中TSD・種3・貯めた REN の火力)。
 fn center_well_value(w: &Weights, rules: &Rules, board: &Board, ctx: &EvalContext) -> f32 {
     let mut e = 0.0;
+    // 【2026-12-14・ユーザー】C4W の中の TSD ドネイトは、撃った後の盤面で中あけを数える
+    let donate = if w.c4w_donate != 0.0 || w.c4w_donate_rows { shape::c4w_donate(board) } else { None };
+    let threat = if w.c4w_donate_threat == 0 { 4 } else { w.c4w_donate_threat };
+    // 予告が来た(せり上がった)後は付けない。付けると、相殺に撃つよりドネイトを残す手が得になってしまう
+    if donate.is_some() && ctx.opponent_threat >= threat && ctx.garbage.extra_height == 0 {
+        e += w.c4w_donate;
+    }
+    if w.c4w_seed_mid != 0.0 && shape::c4w_seed_mid(board) {
+        e += w.c4w_seed_mid;
+    }
+    let board = match donate {
+        Some(ref after) if w.c4w_donate_rows => after,
+        _ => board,
+    };
     if w.center_well_rows != 0.0 || w.center_well_side_diff != 0.0 {
         // 【2026-11-14・ユーザー「C4Wを積む際に穴をあけて積み上げたため途中でRENがつながらなくなることがある」】
         // 穴のある壁の行より上の中あけは REN でつながらないので数えない
@@ -809,6 +897,66 @@ pub fn tsd_chain(board: &Board) -> u32 {
     3
 }
 
+/// 相殺外し(予告を受けてから撃つ)が役に立たない相手か(`Weights::dodge_min_height`・`dodge_needs_no_well`)。
+/// `danger` は相手の危なさ(相手の高さ + 相手への予告)、`tetris_well` は相手にテトリス用の井戸があるか。
+pub fn dodge_useless(w: &Weights, danger: u32, tetris_well: bool) -> bool {
+    w.dodge_min_height > 0 && (danger < w.dodge_min_height || (w.dodge_needs_no_well && tetris_well))
+}
+
+/// 中あけの行数。`c4w_donate_rows` なら、C4W の中の TSD ドネイトを撃った後の盤面で数える。
+fn well_rows(w: &Weights, board: &Board) -> u32 {
+    if w.c4w_donate_rows { shape::c4w_rows_with_donate(board) } else { shape::center_well_rows_connected(board) }
+}
+
+/// 予告が無いのに C4W の中の TSD ドネイトを撃った手の点(`Weights::c4w_donate_early`)。`before` は置く前の盤面、
+/// `pending` は置く前に残っていた予告の行数。
+pub fn c4w_donate_fire_value(w: &Weights, before: &Board, result: &tetrisai_core::ClearResult, pending: u32) -> f32 {
+    if w.c4w_donate_early == 0.0 || pending > 0 || result.lines != 2 || result.spin != tetrisai_core::Spin::Full {
+        return 0.0;
+    }
+    if shape::c4w_donate(before).is_some() { w.c4w_donate_early } else { 0.0 }
+}
+
+/// C4W を組み切るまで安全か(`Weights::c4w_safety`)。高さ + 予告の上乗せ(`extra`) + 相手がすぐ撃てる攻撃(`threat`)
+/// + 組み切るまでに積む行数 + 余裕が、天井の 20 段を超えなければ安全。組み切った後は、積む行数を 0 として持ちこたえられるかを見る。
+pub fn c4w_safe(w: &Weights, board: &Board, extra: u32, threat: u32) -> bool {
+    let target = if w.c4w_target_rows == 0 { 8 } else { w.c4w_target_rows };
+    let to_go = target.saturating_sub(well_rows(w, board));
+    board.max_height() + extra + threat + to_go + w.c4w_safety_margin <= 20
+}
+
+/// 組み切る前に、安全なのに REN を撃ち始めた手の点(`Weights::c4w_early_fire`)。`prior` はこの手の前に続いていた消去の回数。
+/// 中あけの行が減った消去を「撃ち始め」とみなし、足りない行の数だけ減点する。
+pub fn c4w_early_fire_value(w: &Weights, before: &Board, after: &Board, lines: u32, prior: u32, extra: u32, threat: u32) -> f32 {
+    if !w.c4w_safety || w.c4w_early_fire == 0.0 || lines == 0 || prior > 0 {
+        return 0.0;
+    }
+    let rows = well_rows(w, before);
+    let target = if w.c4w_target_rows == 0 { 8 } else { w.c4w_target_rows };
+    if rows < 2 || rows >= target || well_rows(w, after) >= rows {
+        return 0.0;
+    }
+    if !c4w_safe(w, before, extra, threat) {
+        return 0.0;
+    }
+    w.c4w_early_fire * (target - rows) as f32
+}
+
+/// 消さない手で、中あけの行(下からつながった行)を減らした(真ん中を埋めた)点(`Weights::c4w_fill`)。
+/// `before`・`after` は置く前と置いた後の盤面、`lines` はこの手で消した行数。
+/// 安全度にかかわらず減点する(安全なら組み続け、危なければ手持ちの REN を撃つ。どちらでも埋めはしない)。
+pub fn c4w_fill_value(w: &Weights, before: &Board, after: &Board, lines: u32) -> f32 {
+    if w.c4w_fill == 0.0 || lines > 0 {
+        return 0.0;
+    }
+    let rows = well_rows(w, before);
+    let min = if w.c4w_fill_rows == 0 { 4 } else { w.c4w_fill_rows };
+    if rows < min {
+        return 0.0;
+    }
+    w.c4w_fill * rows.saturating_sub(well_rows(w, after)) as f32
+}
+
 /// 中あけが残っている(`shape::ren_rows` の見積もりが2行以上)のに REN を切った手の点。`prior` はこの手の前に続いていた消去の回数、`board` は置いた後の盤面。
 /// `pressure` は追撃が来そうか(`ren_pressure`)。`ren_cut_calm` なら、追撃が来そうな時だけ減点する。
 pub fn ren_cut_value(w: &Weights, prior: u32, lines: u32, board: &Board, pressure: bool) -> f32 {
@@ -862,7 +1010,10 @@ pub fn battle_value(w: &Weights, ctx: &BattleContext, outgoing: u32, chunk: u32,
     }
     if let Some(danger) = ctx.opponent_danger {
         v += w.attack_sent_danger * outgoing as f32 * (danger as f32 / 20.0);
-        if w.cancel_danger {
+        if dodge_useless(w, danger, ctx.opponent_tetris_well) {
+            // 相殺外しが役に立たない相手には、相殺した行にも届けた行と同じ点を付け、受けてから撃つ手を得にしない
+            v += w.attack_sent_danger * cancelled as f32 * (danger as f32 / 20.0);
+        } else if w.cancel_danger {
             v += w.attack_sent_danger * cancelled as f32 * (ctx.own_danger as f32 / 20.0);
         }
         let margin = 20u32.saturating_sub(danger);
@@ -1028,6 +1179,88 @@ mod tests {
         // 相手の情報が無ければ、届く攻撃の点(既定 0)だけ
         let none = BattleContext::default();
         assert_eq!(battle_value(&w, &none, 4, 4, 5, 0), 0.0);
+    }
+
+    #[test]
+    fn 相殺外しは相手が高くテトリスの井戸が無い時だけ得にする() {
+        // 【2026-12-13・ユーザー「相殺外しは相手の高さが15段以上になってテトリス用井戸がないときに役に立ちます」】
+        let w = Weights { attack_sent_danger: 2.0, dodge_min_height: 15, dodge_needs_no_well: true, ..Weights::default() };
+        // 3行を受けてから届ける(届けた3行) と、すぐ相殺する(相殺した3行) の点の差(とどめにならない行数で比べる)
+        let diff = |danger: u32, well: bool| {
+            let ctx = BattleContext { opponent_danger: Some(danger), opponent_tetris_well: well, ..Default::default() };
+            battle_value(&w, &ctx, 3, 3, 0, 0) - battle_value(&w, &ctx, 0, 0, 0, 3)
+        };
+        assert_eq!(diff(8, false), 0.0, "相手が低ければ、受けてから撃っても得にならない");
+        assert!(diff(16, false) > 0.0, "相手が15段以上で井戸が無ければ、受けてから撃つ方が得");
+        assert_eq!(diff(16, true), 0.0, "相手にテトリスの井戸があれば得にならない");
+        // 0 なら今までどおり(相手が低くても届けた行にだけ点が付く)
+        let off = Weights { dodge_min_height: 0, ..w.clone() };
+        let ctx = BattleContext { opponent_danger: Some(8), ..Default::default() };
+        assert!(battle_value(&off, &ctx, 3, 3, 0, 0) > battle_value(&off, &ctx, 0, 0, 0, 3));
+    }
+
+    #[test]
+    fn 消さずに中あけを埋めた手を減点する() {
+        // 【2026-12-13・ユーザー「せっかく十分な高さのC4Wの積み込みができていたのに真ん中を埋めてテトリス消しに変更するのはどうかと思います」】
+        let w = Weights { c4w_fill: -2.0, ..Weights::default() };
+        let well = Board::from_rows(&["###....###", "###....###", "###....###", "###....###", "###....###", "####...###"]);
+        // 一番下の中あけの行に I を縦に置く(消さない): 下からつながった中あけの行は5 → 1
+        let filled = Board::from_rows(&["###....###", "###.#..###", "###.#..###", "###.#..###", "###.#..###", "####...###"]);
+        assert_eq!(c4w_fill_value(&w, &well, &filled, 0), -8.0, "4行減らしたので 4 × −2");
+        assert_eq!(c4w_fill_value(&w, &well, &filled, 1), 0.0, "消した手(REN)は減点しない");
+        let short = Board::from_rows(&["###....###", "###....###", "####...###"]);
+        let short_filled = Board::from_rows(&["###....###", "###.#..###", "####...###"]);
+        assert_eq!(c4w_fill_value(&w, &short, &short_filled, 0), 0.0, "中あけが4行未満なら減点しない");
+        assert_eq!(c4w_fill_value(&Weights::default(), &well, &filled, 0), 0.0, "0 なら使わない");
+    }
+
+    #[test]
+    fn c4wの中のドネイトは相手がすぐ撃てる時だけ作る() {
+        // 【2026-12-14・ユーザー「相手がすぐ撃てる時だけ」】
+        let w = Weights { c4w_donate: 30.0, c4w_donate_early: -10.0, ..Weights::default() };
+        let donate = Board::from_rows(&["###....###", "####...###", "#####..###", "####...###", "#####.####"]);
+        let calm = EvalContext { t_available: 1, ..Default::default() };
+        let threat = EvalContext { t_available: 1, opponent_threat: 4, ..Default::default() };
+        let pending = EvalContext { t_available: 1, opponent_threat: 4, garbage: Garbage { extra_height: 3, pending: 3 }, ..Default::default() };
+        let base = Weights { c4w_donate: 0.0, ..w.clone() };
+        let gain = |c: &EvalContext| evaluate(&w, &rules(), &donate, false, c) - evaluate(&base, &rules(), &donate, false, c);
+        assert_eq!(gain(&calm), 0.0, "相手がすぐ撃てないなら点を付けない");
+        assert_eq!(gain(&threat), 30.0, "相手が4行撃てるなら付ける");
+        assert_eq!(gain(&pending), 0.0, "予告が来たら付けない(残すより相殺に撃つ)");
+        // 予告が無いのにドネイトの TSD を撃った手は減点し、予告がある時(相殺)は減点しない
+        let tsd = ClearResult { lines: 2, spin: Spin::Full, ..Default::default() };
+        assert_eq!(c4w_donate_fire_value(&w, &donate, &tsd, 0), -10.0);
+        assert_eq!(c4w_donate_fire_value(&w, &donate, &tsd, 3), 0.0);
+        let flat = Board::from_rows(&["###....###", "###....###", "#####.####"]);
+        assert_eq!(c4w_donate_fire_value(&w, &flat, &tsd, 0), 0.0, "ドネイトでない TSD は減点しない");
+    }
+
+    #[test]
+    fn c4wは組み切るまでの安全度で決める() {
+        // 【2026-12-14・ユーザー「C4Wを狙う上で重要なのは高さもあるが組み切るまでの安全度で判断するようにしたい」】
+        let w = Weights { c4w_safety: true, c4w_safety_margin: 2, c4w_fill: -2.0, c4w_early_fire: -1.0, ..Weights::default() };
+        // 中あけ5行・高さ6: 組み切るまで3行。6 + 3 + 2 = 11 なので、予告と相手の攻撃が合わせて9行までなら安全
+        let well = Board::from_rows(&["###....###", "###....###", "###....###", "###....###", "###....###", "####...###"]);
+        assert!(c4w_safe(&w, &well, 4, 5));
+        assert!(!c4w_safe(&w, &well, 5, 5), "予告5 + 相手の攻撃5 で天井を超える");
+        let filled = Board::from_rows(&["###....###", "###.#..###", "###.#..###", "###.#..###", "###.#..###", "####...###"]);
+        // 撃ち始め: 種の行(一番下)を消し、中あけの行が5 → 4
+        let fired = Board::from_rows(&["###....###", "###....###", "###....###", "###....###", "####...###"]);
+        assert_eq!(c4w_early_fire_value(&w, &well, &fired, 1, 0, 0, 0), -3.0, "安全なのに8行に3行足りないまま撃ち始めた");
+        assert_eq!(c4w_early_fire_value(&w, &well, &fired, 1, 0, 10, 4), 0.0, "危ない時は撃ち始めてよい");
+        assert_eq!(c4w_early_fire_value(&w, &well, &fired, 1, 1, 0, 0), 0.0, "続けている REN は減点しない");
+        // 決まった線(高さ14)の代わりに使う
+        let tall: Vec<&str> = std::iter::repeat("###....###").take(9).chain(std::iter::repeat("#.########").take(6)).collect();
+        let tall = Board::from_rows(&tall);
+        let fixed = Weights { center_well_rows: 5.0, c4w_max_height: 14, ..Weights::default() };
+        let safety = Weights { c4w_safety: true, ..fixed.clone() };
+        let ctx = EvalContext { t_available: 1, ..Default::default() };
+        let ctx_threat = EvalContext { t_available: 1, opponent_threat: 6, ..Default::default() };
+        let base = Weights { center_well_rows: 0.0, ..fixed.clone() };
+        let gain = |w: &Weights, c: &EvalContext| evaluate(w, &rules(), &tall, false, c) - evaluate(&Weights { c4w_safety: w.c4w_safety, ..base.clone() }, &rules(), &tall, false, c);
+        assert_eq!(gain(&fixed, &ctx), 0.0, "高さ15は決まった線(14)を超えるので C4W の点が無い");
+        assert!(gain(&safety, &ctx) > 0.0, "組み切っていて、15段なら持ちこたえられる");
+        assert_eq!(gain(&safety, &ctx_threat), 0.0, "相手がすぐ6行撃てるなら持ちこたえられない");
     }
 
     #[test]

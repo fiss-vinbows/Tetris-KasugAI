@@ -345,6 +345,20 @@ pub fn center_well_rows(board: &Board) -> u32 {
     (0..board.max_height()).filter(|&y| row(board, y) == SIDES).count() as u32
 }
 
+/// テトリス用の井戸の深さ: ある列だけが空いた行(9マス埋まった行)が、その列の一番上のマスの上から続く行数の、列ごとの最大。
+/// 4以上なら I を縦に入れてテトリスを撃てる(相殺外しの判断で、相手がおじゃまを掘って返せるかを見る。2026-12-13)。
+pub fn tetris_well_rows(board: &Board) -> u32 {
+    let height = board.max_height();
+    (0..WIDTH)
+        .map(|x| {
+            let bottom = 64 - board.cols[x].leading_zeros();
+            let well = ROW_FULL & !(1u16 << x);
+            (bottom..height).take_while(|&y| row(board, y) == well).count() as u32
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 /// 盤面の一番下から続く、9マス埋まった行(おじゃまの形の行)の数。せり上がったおじゃまの段数の目安。
 pub fn garbage_rows(board: &Board) -> u32 {
     (0..board.max_height()).take_while(|&y| row(board, y).count_ones() == WIDTH as u32 - 1).count() as u32
@@ -563,6 +577,50 @@ pub fn center_well_side_diff(board: &Board) -> u32 {
     left.abs_diff(right)
 }
 
+/// C4W の中の TSD ドネイト: 真ん中2列(x=4・5)を軸にする TSD の溝があり、T で2行消した後も中あけが残り、種が3マスになる形。
+/// あれば、TSD を撃った後の盤面を返す。
+///
+/// 【2026-12-14・ユーザー「C4Wを組む上での理想形は真ん中の2列のどちらかが空いている種3です。この形ならSまたはZミノを置くと
+/// Tスピンのドネイトが作れます。相手の攻撃に相殺を当てることでC4W積み込みを継続できる可能性が上がります」】
+/// 例(下から): `#####.####`(種3、6列目が空き)の上に Z を縦に置くと、T を6列目へ入れる TSD の溝ができ、消した後に
+/// 残る Z の3マスがそのまま次の種3になる。
+/// もう一つの形: 一番下が `######.###`(中あけの左端の列は埋まり、ほかの3列のうち1つが穴)、その上が `###.#.####` の時に
+/// J を4列目へ縦に入れると、6列目を軸にした TSD の溝ができる(2026-12-14・ユーザーの画像。L なら左右反転)。
+pub fn c4w_donate(board: &Board) -> Option<Board> {
+    for (x, y) in tsd_slots(board) {
+        if !(4..=5).contains(&x) {
+            continue;
+        }
+        let mut after = *board;
+        after.place(&PieceLocation::new(Piece::T, Rotation::South, x, y));
+        if after.clear_full_lines() != 2 {
+            continue;
+        }
+        // 種が4の倍数だと REN の1手目で消えない。3 が理想だが、J・L で作る形(下の例)は撃った後の種が5マスになる
+        let seed = center_well_seed(&after);
+        if center_well_rows_connected(&after) > 0 && seed % 4 != 0 {
+            return Some(after);
+        }
+    }
+    None
+}
+
+/// 中あけの行数(`center_well_rows_connected`)。C4W の中の TSD ドネイト(`c4w_donate`)があれば、撃った後の盤面で数える
+/// (ドネイトのミノで中あけの行が減ったように見えても、TSD を撃てば戻る)。
+pub fn c4w_rows_with_donate(board: &Board) -> u32 {
+    c4w_donate(board).map_or_else(|| center_well_rows_connected(board), |after| center_well_rows_connected(&after))
+}
+
+/// 種3の空きが真ん中2列(x=4・5)にある形か(S・Z を縦に置けば C4W の中の TSD ドネイトが作れる。`c4w_donate`)。
+pub fn c4w_seed_mid(board: &Board) -> bool {
+    let Some(start) = (0..board.max_height()).find(|&y| row(board, y) == SIDES) else { return false };
+    if start == 0 || seed_below(board, start) != (3, 1) {
+        return false;
+    }
+    let empty = !row(board, start - 1) & CENTER;
+    empty == 1 << 4 || empty == 1 << 5
+}
+
 /// 一番下の中あけの行より上に、TSD の溝があるか(空中TSD)。
 pub fn has_air_tsd(board: &Board) -> usize {
     let Some(lowest_well) = (0..board.max_height()).find(|&y| row(board, y) == SIDES) else { return 0 };
@@ -624,6 +682,56 @@ pub fn spawn_danger(board: &Board) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn c4wの中のtsdドネイト() {
+        // 【2026-12-14・ユーザーの画像】種3(6列目が空き)の上に Z を縦に置くと、T を6列目へ入れる TSD の溝ができる
+        let seed = Board::from_rows(&["###....###", "###....###", "###....###", "###....###", "###....###", "###....###", "#####.####"]);
+        assert!(c4w_seed_mid(&seed), "種3の空きが真ん中2列にある");
+        assert!(!c4w_seed_mid(&Board::from_rows(&["###....###", "###....###", "######.###"])), "空きが端の列(7列目)");
+        assert!(c4w_donate(&seed).is_none(), "Z を置く前は溝が無い");
+        let donate = Board::from_rows(&[
+            "###....###", "###....###", "###....###", "####...###", "#####..###", "####...###", "#####.####",
+        ]);
+        let after = c4w_donate(&donate).expect("Z を置いた後は C4W の中の TSD ドネイト");
+        // TSD で2行消すと、Z の残り3マスが次の種3になり、中あけは3行(画像の盤面なら6行がそのまま残る)
+        assert_eq!(after.to_rows(), vec!["###....###", "###....###", "###....###", "####...###", "#####..###"]);
+        assert_eq!(center_well_rows_connected(&donate), 3, "ドネイトのミノで中あけの行が減ったように見える");
+        assert_eq!(c4w_rows_with_donate(&donate), 3);
+        // 中あけの行がドネイトより上にもある時: Z の分だけ減ったように見えても、撃った後は元の行数に戻る
+        let tall = Board::from_rows(&[
+            "###....###", "###....###", "###....###", "###....###", "###....###", "####...###", "#####..###", "####...###", "#####.####",
+        ]);
+        assert_eq!(center_well_rows_connected(&tall), 5, "Z の3行は数えない");
+        assert_eq!(c4w_rows_with_donate(&tall), 5, "撃った後も中あけの5行は残る");
+    }
+
+    #[test]
+    fn jやlで作るc4wの中のドネイト() {
+        // 【2026-12-14・ユーザーの画像2】一番下は左端の列が埋まり7列目が穴。J を4列目へ縦に入れるとドネイト
+        let before = Board::from_rows(&["###....###", "###....###", "###....###", "###....###", "###....###", "###.#.####", "######.###"]);
+        assert!(c4w_donate(&before).is_none(), "J を置く前は溝が無い");
+        let with_j = Board::from_rows(&["###....###", "###....###", "###....###", "#####..###", "####...###", "#####.####", "######.###"]);
+        let after = c4w_donate(&with_j).expect("J を置いた後は C4W の中の TSD ドネイト");
+        assert_eq!(after.to_rows(), vec!["###....###", "###....###", "###....###", "#####..###", "######.###"]);
+        assert_eq!(center_well_seed(&after), 5, "撃った後の種は5マス(REN の1手目で1行消える)");
+        // 左右反転(L で作る形)も同じ
+        let mirror: Vec<String> = with_j.to_rows().iter().map(|r| r.chars().rev().collect()).collect();
+        let mirror = Board::from_rows(&mirror.iter().map(|r| r.as_str()).collect::<Vec<_>>());
+        assert!(c4w_donate(&mirror).is_some(), "L で作る左右反転の形");
+    }
+
+    #[test]
+    fn テトリスの井戸の深さ() {
+        // 一番右の列だけ空いた行が4行: I を縦に入れてテトリス
+        assert_eq!(tetris_well_rows(&Board::from_rows(&["#########."; 4])), 4);
+        // 井戸の列の上に出っ張りがあると、その下は数えない(上からふさがっている)
+        assert_eq!(tetris_well_rows(&Board::from_rows(&[".........#", "#########.", "#########.", "#########."])), 0);
+        // 列ごとに見て深い方。井戸の底(その列のマスの上)から数える
+        let b = Board::from_rows(&["#####.....", "#####.####", "#####.####", "##########"]);
+        assert_eq!(tetris_well_rows(&b), 2);
+        assert_eq!(tetris_well_rows(&Board::new()), 0);
+    }
 
     #[test]
     fn テトリスとtsdの両対応の形() {

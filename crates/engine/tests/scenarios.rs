@@ -555,3 +555,33 @@ fn tstを撃てるならすぐ撃つ() {
         assert_eq!(clears[0], (Piece::T, Spin::Full, 3), "Edge の重みそのままで HOLD{hold:?}: {clears:?}");
     }
 }
+
+/// 実機(debug_log_20261213_193353、Edge 対 CC2)の558手目: 9段まで組んだ C4W の底に I を縦に置いた後の局面。
+/// 操作 T・HOLD O・NEXT T I O S J、B2B 中、相手は6段。
+/// 【2026-12-13・ユーザー「せっかく十分な高さのC4Wの積み込みができていたのに真ん中を埋めてテトリス消しに変更するのはどうかと思います」】
+/// 実機では、ここから真ん中を消さずに埋めてテトリスと TSD に作り替えた。`c4w_fill` で中あけを埋める手を減点すると REN を続ける。
+#[test]
+fn 組んだc4wを埋めずにrenで撃つ() {
+    let board = Board::from_rows(&[
+        ".#........", "##........", "###....##.", "###....###", "###....###", "###....###", "###....###",
+        "###....###", "###....###", "###...####", "###...####", "####..####", "#####.####", "#####.####", "#####.####",
+    ]);
+    let opponent = Board::from_rows(&[".........#", "#.....#..#", "##..###..#", "######...#", "#######.##", "########.#"]);
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/weights/edge.toml");
+    let edge: Weights = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    for pending in [0u32, 4] {
+        let root = Root {
+            state: { let mut s = PlayerState::new(board); s.back_to_back = true; s },
+            hold: Some(Piece::O),
+            queue: vec![Piece::T, Piece::T, Piece::I, Piece::O, Piece::S, Piece::J],
+            incoming: if pending > 0 { vec![tetrisai_engine::IncomingGarbage { lines: pending, delay: 0 }] } else { vec![] },
+            opponent: Some(tetrisai_engine::Opponent { board: opponent, incoming: 0, gauge: 0, back_to_back: false }),
+            ..Default::default()
+        };
+        let (_, before) = first_move_clears(&root, &Weights { c4w_fill: 0.0, ..edge.clone() });
+        println!("減点なし 予告{pending}: {before:?}");
+        let (_, clears) = first_move_clears(&root, &Weights { c4w_fill: -2.0, ..edge.clone() });
+        println!("c4w_fill −2 予告{pending}: {clears:?}");
+        assert!(clears.iter().take(4).all(|&(_, _, lines)| lines > 0), "予告{pending}: REN を続けずに真ん中を埋めた: {clears:?}");
+    }
+}

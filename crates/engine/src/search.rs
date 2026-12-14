@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use crate::opening::Opening;
 use crate::strategy::Strategy;
 use crate::eval::{
-    battle_value, counter_fire_value, evaluate, low_clear_value, opponent_threat, ren_potential, reward, rival_fire_value, ren_cut_value, ren_pressure, tsd_fire_value, BattleContext, EvalContext, Garbage, Weights,
+    battle_value, c4w_donate_fire_value, c4w_early_fire_value, c4w_fill_value, counter_fire_value, evaluate, low_clear_value, opponent_threat, ren_potential, reward, rival_fire_value, ren_cut_value, ren_pressure, tsd_fire_value, BattleContext, EvalContext, Garbage, Weights,
 };
 use tetrisai_core::{generate_into, Board, ClearResult, Move, Piece, Placement, PlayerState, Rules, Spawn};
 
@@ -333,6 +333,7 @@ pub fn search(
         strategy: root.strategy,
         opponent_cancel: root.opponent.map_or(0, |o| crate::eval::opponent_cancel(rules, o.gauge)),
         own_danger: root.state.board.max_height() + incoming_total,
+        opponent_tetris_well: root.opponent.is_some_and(|o| crate::shape::tetris_well_rows(&o.board) >= 4),
     };
     let mut nodes = 0u64;
     let mut moves = Vec::with_capacity(64);
@@ -444,6 +445,9 @@ pub fn search(
                         }
                         + reward(weights, rules, mv, &result)
                         + if root.no_c4w { 0.0 } else { ren_cut_value(weights, parent.state.consecutive_clears, result.lines, &state.board, ren_pressure(weights, incoming_total - parent.consumed, &battle)) }
+                        + if root.no_c4w { 0.0 } else { c4w_fill_value(weights, &parent.state.board, &state.board, result.lines) }
+                            + if root.no_c4w || root.opening.is_active() { 0.0 } else { c4w_early_fire_value(weights, &parent.state.board, &state.board, result.lines, parent.state.consecutive_clears, parent.risen + incoming_total - parent.consumed, battle.opponent_threat) }
+                            + if root.no_c4w { 0.0 } else { c4w_donate_fire_value(weights, &parent.state.board, &result, incoming_total - parent.consumed) }
                         + rival_fire_value(weights, root.strategy, parent.state.consecutive_clears, result.lines, &parent.state.board, battle.opponent_rows)
                         + if root.opening.is_active() {
                             0.0
@@ -502,6 +506,7 @@ pub fn search(
                         opening: root.opening.is_active() && !root.opening_well,
                         strategy: root.strategy,
                         no_c4w: root.no_c4w,
+                        opponent_threat: battle.opponent_threat,
                     };
                     let score = r
                         + evaluate(weights, rules, &state.board, state.back_to_back, &ctx)
@@ -619,6 +624,7 @@ pub fn search(
                             opening: root.opening.is_active() && !root.opening_well,
                             strategy: root.strategy,
                             no_c4w: root.no_c4w,
+                            opponent_threat: battle.opponent_threat,
                         };
                         let low = if matches!(root.opening, Opening::Template(_)) {
                             0.0
@@ -634,6 +640,9 @@ pub fn search(
                             }
                             + reward(weights, rules, mv, &result)
                             + if root.no_c4w { 0.0 } else { ren_cut_value(weights, node.state.consecutive_clears, result.lines, &state.board, ren_pressure(weights, incoming_total - node.consumed, &battle)) }
+                            + if root.no_c4w { 0.0 } else { c4w_fill_value(weights, &node.state.board, &state.board, result.lines) }
+                            + if root.no_c4w || root.opening.is_active() { 0.0 } else { c4w_early_fire_value(weights, &node.state.board, &state.board, result.lines, node.state.consecutive_clears, node.risen + incoming_total - node.consumed, battle.opponent_threat) }
+                            + if root.no_c4w { 0.0 } else { c4w_donate_fire_value(weights, &node.state.board, &result, incoming_total - node.consumed) }
                             + rival_fire_value(weights, root.strategy, node.state.consecutive_clears, result.lines, &node.state.board, battle.opponent_rows)
                             + if root.opening.is_active() {
                                 0.0
