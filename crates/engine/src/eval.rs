@@ -266,6 +266,16 @@ pub struct Weights {
     /// 【2026-11-14・ユーザー「パフェが取れないツモだったのでS→Zで単発消しをしているが行動としては極めて弱いのでやらないようにして」】
     #[serde(default)]
     pub td_pc_check: bool,
+    /// TDテンプレを、固定の順ではなく、見えているツモから見積もった TSD・パフェの見込みで選ぶ時の標本数(0 なら固定の順)。
+    /// 【2026-12-15・ユーザー「固定で順位をつけるのではなくツモに応じてふさわしいものを選ぶようにしたい」】
+    /// 【2026-12-15】1人で組ませて比べると固定の順より下がった(500局で火力 −0.57±0.23行/局・パフェ 54.4→46.8%)ので使っていない。
+    pub td_pick: u32,
+    /// TDテンプレの途中の手を、TSD・パフェまで届く見込みで選ぶ時の標本数(0 なら、4個先まで図に置き続けられるかで選ぶ)。
+    /// 【2026-12-15・ユーザー「2巡目以降を直す」】
+    pub td_plan: u32,
+    /// TDテンプレで TSD を撃った後、図に無い置き方も含めて、パフェまで届く見込みが一番高い手を選ぶか(`td_pc_check` と合わせて使う)。
+    /// 【2026-12-15・ユーザー「2巡目以降を直す」】
+    pub td_free_pc: bool,
     /// TDテンプレの途中で攻撃されたら(速攻の相手)、T を待ちながら C4W の形も作り、TSD まで撃ったらテンプレを終える
     /// (`OpeningTracker::with_attacked_well`。2026-11-10・ユーザー)
     pub td_attacked_well: bool,
@@ -568,6 +578,9 @@ impl Default for Weights {
             after_pc_no_rival: false,
             after_pc_vs_c4w_plain: false,
             td_pc_check: false,
+            td_pick: 0,
+            td_plan: 0,
+            td_free_pc: false,
             td_attacked_well: false,
             td_attacked_clears: 1,
             soft_drop_rows: 0.0,

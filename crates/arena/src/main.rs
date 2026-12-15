@@ -84,6 +84,8 @@ impl Engine {
                         .with_attacked_well(weights.td_attacked_well, weights.td_attacked_clears)
                         .with_after_pc_vs_c4w(weights.after_pc_vs_c4w_plain)
                         .with_pc_check(weights.td_pc_check)
+                        .with_td_pick(weights.td_pick)
+                        .with_free_pc(weights.td_free_pc)
                 });
                 if let Some(model) = az {
                     let mut az = AzAgent::new(agent, model, rules.clone(), label).expect("ネットワークを読めない");

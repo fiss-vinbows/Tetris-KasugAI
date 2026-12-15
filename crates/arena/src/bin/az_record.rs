@@ -34,7 +34,9 @@ fn make_agent(weights: &Weights, rules: &Rules, width: usize, mode: OpeningMode,
             .with_after_pc(weights.after_pc_seed, weights.after_pc_no_rival)
             .with_attacked_well(weights.td_attacked_well, weights.td_attacked_clears)
             .with_after_pc_vs_c4w(weights.after_pc_vs_c4w_plain)
-            .with_pc_check(weights.td_pc_check),
+            .with_pc_check(weights.td_pc_check)
+            .with_td_pick(weights.td_pick)
+            .with_free_pc(weights.td_free_pc),
     );
     agent.history = Some(Vec::new());
     agent

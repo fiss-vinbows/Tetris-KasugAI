@@ -414,7 +414,9 @@ fn main() {
                                 .with_after_pc(w.after_pc_seed, w.after_pc_no_rival)
                                 .with_attacked_well(w.td_attacked_well, w.td_attacked_clears)
                                 .with_after_pc_vs_c4w(w.after_pc_vs_c4w_plain)
-                                .with_pc_check(w.td_pc_check));
+                                .with_pc_check(w.td_pc_check)
+                                .with_td_pick(w.td_pick)
+                                .with_free_pc(w.td_free_pc));
                         let mut rival = TbpBot::spawn(exe, &[]).expect("Cold Clear 2 を起動できない");
                         let result = play_game([&mut own as &mut dyn Agent, &mut rival], seed, &config).expect("Cold Clear 2 との対局に失敗");
                         let mut t = tally.lock().unwrap();
@@ -441,7 +443,9 @@ fn main() {
                                 .with_after_pc(w.after_pc_seed, w.after_pc_no_rival)
                                 .with_attacked_well(w.td_attacked_well, w.td_attacked_clears)
                                 .with_after_pc_vs_c4w(w.after_pc_vs_c4w_plain)
-                                .with_pc_check(w.td_pc_check));
+                                .with_pc_check(w.td_pc_check)
+                                .with_td_pick(w.td_pick)
+                                .with_free_pc(w.td_free_pc));
                         rival.opening = Some(OpeningTracker::with_mode(seed ^ 0x55, mode));
                         let result = play_game([&mut own, &mut rival], seed, &config).expect("同じプロセス内の対局は失敗しない");
                         let mut t = tally.lock().unwrap();

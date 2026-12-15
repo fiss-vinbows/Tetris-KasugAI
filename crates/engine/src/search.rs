@@ -374,7 +374,7 @@ pub fn search(
             // (`template_allowed`)、縛るのもテンプレの終わり(TST の後の TSD・パフェ)までにした(`template_restricted`)
             let allowed: Vec<tetrisai_core::Placement> = match (&root.opening, depth) {
                 (Opening::Template(t), 0) if !weights.template_bonus_only && template_restricted(parent.on_template) => {
-                    template_allowed(t, root, &parent.state.board, &options_here[..count], spawn, weights.spawn_margin, rules)
+                    template_allowed(t, root, &parent.state.board, &options_here[..count], spawn, weights.spawn_margin, weights.td_plan, weights.td_free_pc, rules)
                 }
                 _ => Vec::new(),
             };
@@ -909,6 +909,27 @@ mod tests {
     }
 
     #[test]
+    fn テンプレの手をパフェまで見通して選ぶ() {
+        use Piece::*;
+        // 【2026-12-15・ユーザー「2巡目以降を直す」】くろみつ砲の途中で、見通して選んだ手も図どおりの手で、同じ局面なら同じ手
+        let rules = Rules::ppt2();
+        let kuro = crate::opening::all_templates().iter().find(|t| t.name == "くろみつ砲").unwrap().clone();
+        let mut root = Root { queue: vec![Z, I, L, S, O, J], bag: vec![T], opening: Opening::Template(kuro), ..Default::default() };
+        let weights = Weights { td_plan: 8, ..Default::default() };
+        let options = SearchOptions { width: 16, max_depth: 6, speculate: false };
+        for next in [T, S, I, O, L, J] {
+            let Opening::Template(t) = root.opening.clone() else { unreachable!() };
+            let first = search(&root, &options, &weights, &rules, &|| false).unwrap().candidates[0].mv.placement;
+            let again = search(&root, &options, &weights, &rules, &|| false).unwrap().candidates[0].mv.placement;
+            assert_eq!(first, again);
+            assert!(t.accepts(&root.state.board, &first.location), "{first:?}");
+            assert!(root.play(&first, &rules));
+            root.push_piece(next);
+            root.opening = Opening::Template(t.follow(&root.state.board, 0).expect("図の途中"));
+        }
+    }
+
+    #[test]
     fn 中断できる() {
         let root = Root { queue: vec![Piece::T, Piece::I], ..Default::default() };
         let options = SearchOptions { width: 64, max_depth: 6, speculate: false };
@@ -963,6 +984,8 @@ fn template_allowed(
     options: &[(Piece, Option<Piece>, usize)],
     spawn: tetrisai_core::Spawn,
     spawn_margin: u32,
+    plan: u32,
+    free_pc: bool,
     rules: &Rules,
 ) -> Vec<tetrisai_core::Placement> {
     let mut moves = Vec::with_capacity(64);
@@ -975,6 +998,28 @@ fn template_allowed(
             if t.accepts(board, &mv.placement.location) && !first_stage_soft(1 + t.clears as u8, board, mv) {
                 accepted.push((*mv, hold, next));
             }
+        }
+    }
+    // TSD の後は、図に無い置き方も含めてパフェの見込みが一番高い手にする(`Weights::td_free_pc`)。同じ局面なら前の結果を使う
+    if free_pc && t.clears >= 2 {
+        type PcKey = (Board, Vec<Piece>, Option<Piece>, Vec<Piece>);
+        thread_local! {
+            static PC: std::cell::RefCell<Option<(PcKey, Option<tetrisai_core::Placement>)>> = const { std::cell::RefCell::new(None) };
+        }
+        let key: PcKey = (*board, root.queue.clone(), root.hold, root.bag.clone());
+        let hit = PC.with(|c| c.borrow().as_ref().filter(|(k, _)| *k == key).map(|(_, v)| *v));
+        let found = hit.unwrap_or_else(|| {
+            let found = crate::opening::pc_best(root, rules, 40).filter(|(_, p)| *p > 0.0).and_then(|(loc, _)| {
+                options.iter().find_map(|&(piece, ..)| {
+                    generate_safe(board, piece, spawn, spawn_margin, &mut moves);
+                    moves.iter().find(|m| m.placement.location.sorted_cells() == loc.sorted_cells() && piece == loc.piece).map(|m| m.placement)
+                })
+            });
+            PC.with(|c| *c.borrow_mut() = Some((key, found)));
+            found
+        });
+        if let Some(p) = found {
+            return vec![p];
         }
     }
     let cells: u32 = board.cols.iter().map(|c| c.count_ones()).sum();
@@ -1016,6 +1061,46 @@ fn template_allowed(
         }
     };
     let bonus = hard_bonus();
+    // TSD・パフェまで届く見込みで選ぶ(`Weights::td_plan`)。どの手も見込みが無ければ、今までの選び方にする
+    if plan > 0 {
+        let after: Vec<_> = accepted
+            .iter()
+            .map(|(mv, hold, next)| {
+                let mut s = tetrisai_core::PlayerState::new(*board);
+                let r = s.apply(&mv.placement, rules);
+                let spin = r.spin == tetrisai_core::Spin::Full && r.lines >= 2;
+                let stage = match t.clears {
+                    0 if spin && r.lines == 3 => 1,
+                    0 => 0,
+                    1 if spin => 2,
+                    1 => 1,
+                    _ => 2,
+                };
+                let dead = (r.lines > 0 && stage == 0) || (r.perfect_clear && stage < 2);
+                (r.perfect_clear && stage == 2, (!dead).then(|| t.follow(&s.board, r.lines)).flatten(), s.board, *hold, *next, stage)
+            })
+            .collect();
+        let live: Vec<_> = after
+            .iter()
+            .filter_map(|(_, nt, b, hold, next, stage)| nt.clone().map(|nt| (nt.narrowed(b), *b, *hold, root.queue.get(*next..).unwrap_or(&[]), *stage)))
+            .collect();
+        let mut got = crate::opening::plan_scores(&live, &root.bag, rules, plan, bonus).into_iter();
+        let scores: Vec<f32> = after
+            .iter()
+            .map(|(pc, nt, _, _, _, stage)| {
+                let v = if nt.is_some() { got.next().unwrap_or(0.0) } else { 0.0 };
+                if *pc { 15.0 * (1.0 + bonus) } else if *stage == 2 { v.max(5.0) } else { v }
+            })
+            .collect();
+        let best = scores.iter().copied().fold(f32::MIN, f32::max);
+        // TSD の後はどの手も 5 点以上なので、パフェの見込みがある時だけ
+        if best > if t.clears >= 2 { 5.0 * (1.0 + bonus) + 1e-3 } else { 1e-3 } {
+            let chosen: Vec<tetrisai_core::Placement> =
+                accepted.iter().zip(&scores).filter(|&(_, &sc)| sc >= best - 1e-4).map(|((mv, ..), _)| mv.placement).collect();
+            LAST.with(|l| *l.borrow_mut() = Some((key, chosen.clone())));
+            return chosen;
+        }
+    }
     let scores: Vec<f32> = accepted
         .iter()
         .map(|(mv, hold, next)| {

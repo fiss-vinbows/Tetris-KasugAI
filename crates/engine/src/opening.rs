@@ -715,6 +715,198 @@ fn walk(
     false
 }
 
+/// テンプレ `t` を、盤面 `board` から、分かっているミノ(`queue`)の後に袋の残り(`bag`)とその後の袋をランダムに並べて足したミノ順で組んだ時の、
+/// [TST まで, TST→TSD まで, TST→TSD→パフェまで] 届く割合(0〜1)。`seed` は並べ方の種(同じ種なら同じ値)。
+/// ミノ順をすべて知っている前提の上限で、2巡目まで T 以外のソフトドロップを使わない。
+/// 【2026-12-15・ユーザー「固定で順位をつけるのではなくツモに応じてふさわしいものを選ぶようにしたい」】
+#[allow(clippy::too_many_arguments)]
+pub fn td_rate(t: &Arc<Template>, board: &Board, queue: &[Piece], hold: Option<Piece>, bag: &[Piece], rules: &Rules, samples: u32, seed: u64) -> [f32; 3] {
+    let mut rng = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut shuffled = |items: &[Piece]| {
+        let mut v = items.to_vec();
+        for i in (1..v.len()).rev() {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            v.swap(i, (rng % (i as u64 + 1)) as usize);
+        }
+        v
+    };
+    let mut memo = WalkMemo::default();
+    let mut hit = [0u32; 3];
+    for _ in 0..samples {
+        let mut seq = queue.to_vec();
+        seq.extend(shuffled(bag));
+        for _ in 0..3 {
+            seq.extend(shuffled(&Piece::ALL));
+        }
+        let mut seen = HashMap::new();
+        let stage = reach(t, *board, &seq, hold, rules, true, 0, &mut memo, &mut seen);
+        for (k, h) in hit.iter_mut().enumerate() {
+            *h += (stage as usize > k) as u32;
+        }
+    }
+    hit.map(|h| h as f32 / samples.max(1) as f32)
+}
+
+/// テンプレ `t` の途中の盤面 `boards`(候補の手を置いた後の [テンプレ, 盤面, HOLD, 次のミノ, 届いた段階])ごとに、この後 TSD・パフェまで
+/// 届く見込みの点(`td_score` と同じ物差し + 2巡目もソフトドロップなしで届く割合の分)。どの候補も同じミノ順の標本で比べる。
+/// 【2026-12-15・ユーザー「2巡目以降を直す」】それまでは4個先まで図に置き続けられるかだけを見ていて、TSD に届かない道へ入っていた
+pub(crate) fn plan_scores(candidates: &[(Arc<Template>, Board, Option<Piece>, &[Piece], u8)], bag: &[Piece], rules: &Rules, samples: u32, hard_bonus: f32) -> Vec<f32> {
+    let one = |(t, board, hold, queue, stage): &(Arc<Template>, Board, Option<Piece>, &[Piece], u8)| {
+        let mut rng = 0x9E37_79B9_7F4A_7C15u64;
+        let mut shuffled = |items: &[Piece]| {
+            let mut v = items.to_vec();
+            for i in (1..v.len()).rev() {
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                v.swap(i, (rng % (i as u64 + 1)) as usize);
+            }
+            v
+        };
+        let mut memo = WalkMemo::default();
+        let value = |stage: u8| if stage >= 3 { 15.0 } else if stage == 2 { 5.0 } else { 0.0 };
+        let mut sum = 0.0;
+        for _ in 0..samples {
+            let mut seq = queue.to_vec();
+            seq.extend(shuffled(bag));
+            for _ in 0..2 {
+                seq.extend(shuffled(&Piece::ALL));
+            }
+            let v = value(reach(t, *board, &seq, *hold, rules, true, *stage, &mut memo, &mut HashMap::new()));
+            // ソフトドロップなしで一番上まで届けば、使っても同じ
+            let free = if v >= 15.0 || *stage > 0 { v } else { value(reach(t, *board, &seq, *hold, rules, false, *stage, &mut memo, &mut HashMap::new())) };
+            sum += free + hard_bonus * v;
+        }
+        sum / samples.max(1) as f32
+    };
+    std::thread::scope(|s| {
+        let one = &one;
+        let jobs: Vec<_> = candidates.iter().map(|c| s.spawn(move || one(c))).collect();
+        jobs.into_iter().map(|j| j.join().unwrap()).collect()
+    })
+}
+
+/// `td_rate` の結果を、TST の後に送れる行数の見込みにした点(TSD は B2B 込みで5行、パフェは10行)。
+pub fn td_score(rate: &[f32; 3]) -> f32 {
+    5.0 * rate[1] + 10.0 * rate[2]
+}
+
+/// テンプレごとの、1人で組んだ時の実際の火力(行/局)と `td_score` の平均の差。`td_score` はミノ順をすべて知っている前提なので、
+/// 見えない先に弱いテンプレほど高く出すぎる。それを引いて比べられるようにする。
+/// 【2026-12-15】395通りのミノ順を、組めるテンプレすべてで組ませて測った(`examples/td_pick_solo.rs` の PICK_EACH)
+const TD_OFFSETS: [(&str, f32); 7] = [
+    ("くろみつ砲", 5.9),
+    ("はちみつ砲", 4.0),
+    ("迷走砲", 7.8),
+    ("PC-Spin", 6.7),
+    ("ベーカリーTD", 5.2),
+    ("ホットケーキ積み", 8.3),
+    ("皐月積み", 6.3),
+];
+
+/// 1巡目の途中で別のテンプレに移るのに要る、`td_score` の差。標本の揺れで行き来しないように
+const TD_SWITCH_MARGIN: f32 = 1.0;
+
+/// 候補のテンプレのうち、ツモから見積もった `td_score` が一番高いものの番号と点(同じなら先のもの)。
+/// テンプレごとに別のスレッドで計算する(1つで長くて数十ミリ秒)。
+fn best_by_rate(candidates: &[Arc<Template>], root: &Root, rules: &Rules, samples: u32) -> Option<(usize, Vec<f32>)> {
+    let board = &root.state.board;
+    let scores: Vec<f32> = std::thread::scope(|s| {
+        let jobs: Vec<_> = candidates
+            .iter()
+            .map(|t| {
+                let offset = TD_OFFSETS.iter().find(|(name, _)| *name == t.name).map_or(0.0, |(_, v)| *v);
+                s.spawn(move || offset + td_score(&td_rate(t, board, &root.queue, root.hold, &root.bag, rules, samples, 1)))
+            })
+            .collect();
+        jobs.into_iter().map(|j| j.join().unwrap()).collect()
+    });
+    let best = (0..scores.len()).rev().max_by(|&a, &b| scores[a].total_cmp(&scores[b]))?;
+    Some((best, scores))
+}
+
+/// `td_rate` の1通りのミノ順で届く段階(0 なし・1 TST・2 TST→TSD・3 TST→TSD→パフェ)。図どおりの手だけを深さ優先で試す。
+#[allow(clippy::too_many_arguments)]
+fn reach(
+    t: &Arc<Template>,
+    board: Board,
+    queue: &[Piece],
+    hold: Option<Piece>,
+    rules: &Rules,
+    hard: bool,
+    stage: u8,
+    memo: &mut WalkMemo,
+    seen: &mut HashMap<(Board, Option<Piece>, usize, u32, u8), u8>,
+) -> u8 {
+    let Some((&current, rest)) = queue.split_first() else { return stage };
+    let key = (board, hold, queue.len(), t.clears, stage);
+    if let Some(&v) = seen.get(&key) {
+        return v;
+    }
+    let mut options = vec![(current, rest, hold)];
+    match hold {
+        Some(h) if h != current => options.push((h, rest, Some(current))),
+        None => {
+            if let Some((&next, rest2)) = rest.split_first() {
+                if next != current {
+                    options.push((next, rest2, Some(current)));
+                }
+            }
+        }
+        _ => {}
+    }
+    let filled: u32 = board.cols.iter().map(|c| c.count_ones()).sum();
+    let tkey = Arc::as_ptr(t) as usize;
+    let mut best = stage;
+    'outer: for (piece, rest, hold) in options {
+        let targets = memo.targets.entry((tkey, board, piece)).or_insert_with(|| Rc::new(t.targets(&board, piece))).clone();
+        let maybe_pc = stage == 2 && (filled + 4).is_multiple_of(10);
+        if targets.is_empty() && piece != Piece::T && !maybe_pc {
+            continue;
+        }
+        let moves = memo.moves.entry((board, piece)).or_insert_with(|| Rc::new(generate(&board, piece, rules.spawn()))).clone();
+        for m in moves.iter() {
+            // 1巡目は T 以外のソフトドロップを使わない。`hard` なら TST を撃つまで(2巡目も)使わない
+            if stage == 0 && (hard || filled < 28) && piece != Piece::T && m.soft_drop_sections > 0 {
+                continue;
+            }
+            let on_form = targets.contains(&m.placement.location.sorted_cells());
+            if !on_form && piece != Piece::T && !maybe_pc {
+                continue;
+            }
+            let mut s = PlayerState::new(board);
+            let r = s.apply(&m.placement, rules);
+            let spin = r.spin == Spin::Full && r.lines >= 2;
+            if !on_form && !spin && !r.perfect_clear {
+                continue;
+            }
+            let next_stage = match stage {
+                _ if r.lines == 0 => stage,
+                0 if r.spin == Spin::Full && r.lines == 3 => 1,
+                1 if spin => 2,
+                2 if r.perfect_clear => 3,
+                1 | 2 if !r.perfect_clear => stage,
+                _ => continue,
+            };
+            best = best.max(next_stage);
+            if best == 3 {
+                break 'outer;
+            }
+            let next = memo.follows.entry((tkey, s.board, r.lines)).or_insert_with(|| t.follow(&s.board, r.lines)).clone();
+            if let Some(next) = next {
+                best = best.max(reach(&next, s.board, rest, hold, rules, hard, next_stage, memo, seen));
+                if best == 3 {
+                    break 'outer;
+                }
+            }
+        }
+    }
+    seen.insert(key, best);
+    best
+}
+
 /// 図 `form` を、ミノ順 `queue`(先頭が操作ミノ)と HOLD で置き続けられるか(深さ優先)。
 fn build(form: &Form, board: Board, queue: &[Piece], hold: Option<Piece>, rules: &Rules, hard_only: bool) -> bool {
     if subset(&form.cells, &board.cols) {
@@ -927,20 +1119,28 @@ const PC_CHECK_BUDGET_MS: u64 = 20;
 
 /// 今の盤面から、見えているミノ(と袋の残り)で4段以内のパフェまで届く見込みが `PC_KEEP` 以上あるか。
 fn pc_reachable(root: &Root, rules: &Rules) -> bool {
+    pc_best(root, rules, PC_CHECK_BUDGET_MS).is_some_and(|(_, p)| p >= PC_KEEP)
+}
+
+/// 今の盤面から4段以内のパフェまで届く見込みが一番高い手と、その見込み(図に無い置き方も含む)。段数ごとに `budget_ms` まで考える。
+pub(crate) fn pc_best(root: &Root, rules: &Rules, budget_ms: u64) -> Option<(PieceLocation, f32)> {
     let board = root.state.board;
     let cells: u32 = board.cols.iter().map(|c| c.count_ones()).sum();
-    (board.max_height()..=4).filter(|&rows| rows * 10 >= cells && (rows * 10 - cells) % 4 == 0).any(|rows| {
-        crate::pco::best_action(
-            &board,
-            rows,
-            root.hold,
-            &root.queue,
-            &root.bag,
-            std::time::Duration::from_millis(PC_CHECK_BUDGET_MS),
-            Some(rules.spawn()),
-        )
-        .is_some_and(|(_, p)| p >= PC_KEEP)
-    })
+    (board.max_height()..=4)
+        .filter(|&rows| rows * 10 >= cells && (rows * 10 - cells) % 4 == 0)
+        .filter_map(|rows| {
+            crate::pco::best_action(
+                &board,
+                rows,
+                root.hold,
+                &root.queue,
+                &root.bag,
+                std::time::Duration::from_millis(budget_ms),
+                Some(rules.spawn()),
+            )
+        })
+        .map(|(a, p)| (a.loc, p))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
 }
 
 /// 対局の序盤の作戦を選び、進み具合を追う(bot と対戦シミュレーターで使う)。
@@ -977,6 +1177,10 @@ pub struct OpeningTracker {
     plain_after_pc: bool,
     /// TSD の後のパフェの段で、パフェまで届く見込みが無ければテンプレを終える(`Weights::td_pc_check`。`with_pc_check`)
     pc_check: bool,
+    /// ツモからテンプレを選ぶ時の標本数(0 なら固定の順。`with_td_pick`)
+    td_pick: u32,
+    /// TSD の後は、図に無い置き方のパフェも狙うか
+    free_pc: bool,
 }
 
 impl OpeningTracker {
@@ -1002,6 +1206,8 @@ impl OpeningTracker {
             opponent_c4w: false,
             plain_after_pc: false,
             pc_check: false,
+            td_pick: 0,
+            free_pc: false,
         }
     }
 
@@ -1026,6 +1232,61 @@ impl OpeningTracker {
     /// 作戦層の「C4W で対抗」を「早撃ち」にする。`Custom` で開幕C4W(種3)を選んだ局は C4W を使う。
     pub fn bans_c4w(&self) -> bool {
         (self.mode.bans_mid_c4w() && !self.chose_seed3) || self.plain_after_pc
+    }
+
+    /// TDテンプレを、固定の順ではなくツモから見積もって選ぶか(`Weights::td_pick`。見積もりの標本数、0 なら固定の順)。
+    pub fn with_td_pick(mut self, samples: u32) -> Self {
+        self.td_pick = samples;
+        self
+    }
+
+    /// TSD の後は、図に無い置き方のパフェも狙うか(`Weights::td_free_pc`)。
+    pub fn with_free_pc(mut self, on: bool) -> Self {
+        self.free_pc = on;
+        self
+    }
+
+    /// 選び方によらず、このテンプレで始める(比べる時用)。
+    pub fn starting_with(mut self, t: &Arc<Template>) -> Self {
+        self.state = State::Template(t.clone());
+        self
+    }
+
+    /// 組めるテンプレ(優先の順)。1巡目の残りをソフトドロップなしで置けるもの。`board` が空でなければ、その途中から
+    #[doc(hidden)]
+    pub fn pickable(root: &Root, rules: &Rules) -> Vec<Arc<Template>> {
+        let board = &root.state.board;
+        let others = OTHER_ORDER.iter().filter_map(|name| td_templates().iter().find(|t| t.name == *name));
+        priority_templates()
+            .iter()
+            .chain(others)
+            .filter(|t| {
+                if board.is_empty() {
+                    t.buildable_hard_drop_known(&root.queue, root.hold, &root.bag, rules)
+                } else {
+                    t.consistent(board) && t.continues_hard_drop(board, &root.queue, root.hold, &root.bag, rules)
+                }
+            })
+            .map(|t| t.narrowed(board))
+            .collect()
+    }
+
+    /// 1巡目の途中で、新しく見えた NEXT から、今の盤面のまま続けられる別のテンプレの方がよければ移る(`Weights::td_pick`)。
+    fn repick(&mut self, root: &Root, rules: &Rules) {
+        let State::Template(now) = &self.state else { return };
+        // 1巡目の7個を置き終えたら、土台が決まっているので移らない
+        if self.td_pick == 0 || now.clears > 0 || now.rise > 0 || root.state.board.is_empty() || count(&root.state.board) >= 28 {
+            return;
+        }
+        let candidates = Self::pickable(root, rules);
+        let current = candidates.iter().position(|t| t.name == now.name);
+        if candidates.is_empty() || (candidates.len() == 1 && current.is_some()) {
+            return;
+        }
+        let Some((best, scores)) = best_by_rate(&candidates, root, rules, self.td_pick) else { return };
+        if current.is_none_or(|c| scores[best] > scores[c] + TD_SWITCH_MARGIN) {
+            self.state = State::Template(candidates[best].clone());
+        }
     }
 
     /// TSD の後のパフェの段で、パフェまで届く見込みが無ければテンプレを終えるか(`Weights::td_pc_check`)。
@@ -1139,6 +1400,8 @@ impl OpeningTracker {
                         // 攻撃された後は TSD まで(2回消すまで)でテンプレを終え、C4W に移る(パフェはせり上がりで組めない)
                         if self.attacked_well && self.attacked && next.clears >= 2 { State::Done } else { State::Template(next.narrowed(&board)) }
                     }
+                    // TSD の後、図に無い置き方でパフェへ向かっている(`Weights::td_free_pc`)。見込みが無ければ下の `pc_check` で終える
+                    None if self.free_pc && self.pc_check && t.clears >= 2 && cleared_lines <= 4 => State::Template(t),
                     None => State::Done,
                 },
                 State::Pco(n, _) => match pco_next(root, n + 1, PCO_BUDGET_MS, rules) {
@@ -1165,6 +1428,9 @@ impl OpeningTracker {
                 // やらないようにして」】見えているミノ(と袋の残り)でパフェまで届く見込みが無ければ、テンプレを終える
                 self.state = State::Done;
             }
+        }
+        if changed || root.queue.len() != self.last_queue_len {
+            self.repick(root, rules);
         }
         self.last_queue_len = root.queue.len();
         self.last_board = Some(board);
@@ -1225,6 +1491,15 @@ impl OpeningTracker {
         // 【2026-11-11】パフェまで届く割合の順に、くろみつ砲 → はちみつ砲 → 迷走砲
         // 【2026-11-11・ユーザー】袋の残りも足して、1巡目の7個すべてをソフトドロップなしで置けるものだけ
         let hard = |t: &&Arc<Template>| t.buildable_hard_drop_known(&root.queue, root.hold, &root.bag, rules);
+        // 【2026-12-15・ユーザー「TDテンプレでくろみつ砲の優先度が高いのを見直してほしい。固定で順位をつけるのではなくツモに応じて
+        // ふさわしいものを選ぶようにしたい」】組めるテンプレごとに、この1巡目のツモの時の見込みを計算して選ぶ
+        if self.td_pick > 0 {
+            let candidates = Self::pickable(root, rules);
+            if let Some((best, _)) = best_by_rate(&candidates, root, rules, self.td_pick) {
+                self.state = State::Template(candidates[best].clone());
+            }
+            return;
+        }
         if let Some(t) = priority_templates().iter().find(hard) {
             self.state = State::Template(t.clone());
             return;
