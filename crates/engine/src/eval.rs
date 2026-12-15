@@ -140,6 +140,10 @@ pub struct Weights {
     /// 「組み切った」とみなす中あけの行数(0 なら 8)
     #[serde(default)]
     pub c4w_target_rows: u32,
+    /// 安全度(`c4w_safety`)で、これから積む行数として数える上限。0 なら目標(`c4w_target_rows`)までの残りをすべて数える。
+    /// 【2026-12-15・ユーザー「ゆるめる」】目標8行を全部積む前提だと、相手が4行撃てる時は高さ6段以下でしか組み始めず、
+    /// 実機で C4W をほとんど組まなくなった。撃ち始めの目標(`c4w_early_fire`)は変えずに、安全度だけをゆるめる
+    pub c4w_safety_rows: u32,
     /// 組み切る前に、安全なのに REN を撃ち始めた手の、足りない行1行あたり(`c4w_safety` の時だけ)
     #[serde(default)]
     pub c4w_early_fire: f32,
@@ -507,6 +511,7 @@ impl Default for Weights {
             c4w_safety: false,
             c4w_safety_margin: 0,
             c4w_target_rows: 0,
+            c4w_safety_rows: 0,
             c4w_early_fire: 0.0,
             c4w_donate: 0.0,
             c4w_donate_rows: false,
@@ -918,10 +923,13 @@ pub fn c4w_donate_fire_value(w: &Weights, before: &Board, result: &tetrisai_core
 }
 
 /// C4W を組み切るまで安全か(`Weights::c4w_safety`)。高さ + 予告の上乗せ(`extra`) + 相手がすぐ撃てる攻撃(`threat`)
-/// + 組み切るまでに積む行数 + 余裕が、天井の 20 段を超えなければ安全。組み切った後は、積む行数を 0 として持ちこたえられるかを見る。
+/// + 組み切るまでに積む行数(`c4w_safety_rows` まで) + 余裕が、天井の 20 段を超えなければ安全。組み切った後は、積む行数を 0 として持ちこたえられるかを見る。
 pub fn c4w_safe(w: &Weights, board: &Board, extra: u32, threat: u32) -> bool {
     let target = if w.c4w_target_rows == 0 { 8 } else { w.c4w_target_rows };
-    let to_go = target.saturating_sub(well_rows(w, board));
+    let mut to_go = target.saturating_sub(well_rows(w, board));
+    if w.c4w_safety_rows > 0 {
+        to_go = to_go.min(w.c4w_safety_rows);
+    }
     board.max_height() + extra + threat + to_go + w.c4w_safety_margin <= 20
 }
 
@@ -1249,6 +1257,13 @@ mod tests {
         assert_eq!(c4w_early_fire_value(&w, &well, &fired, 1, 0, 0, 0), -3.0, "安全なのに8行に3行足りないまま撃ち始めた");
         assert_eq!(c4w_early_fire_value(&w, &well, &fired, 1, 0, 10, 4), 0.0, "危ない時は撃ち始めてよい");
         assert_eq!(c4w_early_fire_value(&w, &well, &fired, 1, 1, 0, 0), 0.0, "続けている REN は減点しない");
+        // 数える行数に上限を付けると、組み始めはゆるむが、撃ち始めの目標(8行)は変わらない
+        let start = Board::from_rows(&["#........."; 9]);
+        let loose = Weights { c4w_safety_rows: 3, ..w.clone() };
+        assert!(!c4w_safe(&w, &start, 0, 4), "9 + 4 + 8 + 2 = 23");
+        assert!(c4w_safe(&loose, &start, 0, 4), "9 + 4 + 3 + 2 = 18");
+        assert!(!c4w_safe(&loose, &start, 3, 4), "予告が3行あれば 21 で危ない");
+        assert_eq!(c4w_early_fire_value(&loose, &well, &fired, 1, 0, 0, 0), -3.0);
         // 決まった線(高さ14)の代わりに使う
         let tall: Vec<&str> = std::iter::repeat("###....###").take(9).chain(std::iter::repeat("#.########").take(6)).collect();
         let tall = Board::from_rows(&tall);
