@@ -147,6 +147,16 @@ pub struct Weights {
     /// 組み切る前に、安全なのに REN を撃ち始めた手の、足りない行1行あたり(`c4w_safety` の時だけ)
     #[serde(default)]
     pub c4w_early_fire: f32,
+    /// 危ない時(`c4w_safe` でない時)に、組んだ C4W の REN で消した手1回ごとの点(`c4w_safety` の時だけ)。
+    /// 1回ごとに付けるので、読みの中で早く撃ち始めるほど点が増える。
+    /// 【2026-12-15・ユーザー「直しを入れる」】実機(debug_log_20261215_191852)で、危なくなってから撃ち始めるまで5〜6手かかり、
+    /// 高さ17〜19段で撃っていた。危ない時は C4W の点が消えるだけで、撃つ後押しが無かったため
+    pub c4w_danger_fire: f32,
+    /// `c4w_danger_fire` を付け始める中あけの行数の下限(0 なら 4)。撃ち始めた後の続きの REN には下限が無い
+    pub c4w_danger_fire_rows: u32,
+    /// `c4w_danger_fire` の安全度で見る、相手がすぐ撃てる攻撃の下限。相手の攻撃の見積もりは1手ごとに 0 と 4 を行き来し、
+    /// 高さ16段でも 0 の時だけ「安全」になって撃ち始めをやめるので、撃つ判断では下限を置く
+    pub c4w_danger_threat: u32,
     /// C4W の中の TSD ドネイト(`shape::c4w_donate`)がある形。true の `c4w_donate_rows` と合わせて使う。
     /// 【2026-12-14・ユーザー「C4Wを組む上での理想形は真ん中の2列のどちらかが空いている種3です。この形ならSまたはZミノを置くと
     /// Tスピンのドネイトが作れます。相手の攻撃に相殺を当てることでC4W積み込みを継続できる可能性が上がります」】
@@ -513,6 +523,9 @@ impl Default for Weights {
             c4w_target_rows: 0,
             c4w_safety_rows: 0,
             c4w_early_fire: 0.0,
+            c4w_danger_fire: 0.0,
+            c4w_danger_fire_rows: 0,
+            c4w_danger_threat: 0,
             c4w_donate: 0.0,
             c4w_donate_rows: false,
             c4w_donate_threat: 0,
@@ -950,6 +963,20 @@ pub fn c4w_early_fire_value(w: &Weights, before: &Board, after: &Board, lines: u
     w.c4w_early_fire * (target - rows) as f32
 }
 
+/// 危ない時に、組んだ C4W の REN で消した手の点(`Weights::c4w_danger_fire`)。引数は `c4w_early_fire_value` と同じ。
+/// 中あけの行が減った3行以下の消去だけを数える(テトリスや、端の溝だけを消した手には付けない)。
+pub fn c4w_danger_fire_value(w: &Weights, before: &Board, after: &Board, lines: u32, prior: u32, extra: u32, threat: u32) -> f32 {
+    if !w.c4w_safety || w.c4w_danger_fire == 0.0 || !(1..=3).contains(&lines) {
+        return 0.0;
+    }
+    let rows = well_rows(w, before);
+    let min = if prior > 0 { 1 } else if w.c4w_danger_fire_rows == 0 { 4 } else { w.c4w_danger_fire_rows };
+    if rows < min || well_rows(w, after) >= rows || c4w_safe(w, before, extra, threat.max(w.c4w_danger_threat)) {
+        return 0.0;
+    }
+    w.c4w_danger_fire
+}
+
 /// 消さない手で、中あけの行(下からつながった行)を減らした(真ん中を埋めた)点(`Weights::c4w_fill`)。
 /// `before`・`after` は置く前と置いた後の盤面、`lines` はこの手で消した行数。
 /// 安全度にかかわらず減点する(安全なら組み続け、危なければ手持ちの REN を撃つ。どちらでも埋めはしない)。
@@ -1264,6 +1291,16 @@ mod tests {
         assert!(c4w_safe(&loose, &start, 0, 4), "9 + 4 + 3 + 2 = 18");
         assert!(!c4w_safe(&loose, &start, 3, 4), "予告が3行あれば 21 で危ない");
         assert_eq!(c4w_early_fire_value(&loose, &well, &fired, 1, 0, 0, 0), -3.0);
+        // 危ない時だけ、組んだ C4W の REN に点を付ける
+        let danger = Weights { c4w_danger_fire: 3.0, ..w.clone() };
+        assert_eq!(c4w_danger_fire_value(&danger, &well, &fired, 1, 0, 10, 4), 3.0, "危ないので撃ち始めを後押しする");
+        assert_eq!(c4w_danger_fire_value(&danger, &well, &fired, 1, 0, 0, 0), 0.0, "安全なら付けない");
+        assert_eq!(c4w_danger_fire_value(&danger, &well, &filled, 0, 0, 10, 4), 0.0, "消さずに埋めた手には付けない");
+        let floor = Weights { c4w_danger_threat: 10, ..danger.clone() };
+        assert_eq!(c4w_danger_fire_value(&floor, &well, &fired, 1, 0, 0, 0), 3.0, "相手の攻撃を10行とみて危ない");
+        let few = Weights { c4w_danger_fire_rows: 6, ..danger.clone() };
+        assert_eq!(c4w_danger_fire_value(&few, &well, &fired, 1, 0, 10, 4), 0.0, "中あけが足りなければ撃ち始めない");
+        assert_eq!(c4w_danger_fire_value(&few, &well, &fired, 1, 1, 10, 4), 3.0, "続きの REN には付ける");
         // 決まった線(高さ14)の代わりに使う
         let tall: Vec<&str> = std::iter::repeat("###....###").take(9).chain(std::iter::repeat("#.########").take(6)).collect();
         let tall = Board::from_rows(&tall);
