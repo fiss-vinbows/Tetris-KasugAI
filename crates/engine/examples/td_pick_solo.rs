@@ -82,6 +82,10 @@ fn play(seq: &[Piece], weights: &Weights, rules: &Rules, samples: u32, forced: O
         let mut st = root.state;
         let r = st.apply(&c.mv.placement, rules);
         out.attack += r.attack;
+        if std::env::var("PICK_TRACE").is_ok() {
+            let t = match &root.opening { Opening::Template(t) => t.clone(), _ => unreachable!() };
+            println!("{:?} 消した{} {:?} 火力{} 図どおり{} 撃った{} {}", c.mv.placement.location.piece, r.lines, r.spin, r.attack, t.accepts(&root.state.board, &c.mv.placement.location), t.clears, st.board.to_rows().join("/"));
+        }
         if r.lines > 0 {
             let spin = r.spin == Spin::Full && r.lines >= 2;
             match out.stage {
@@ -123,7 +127,13 @@ fn main() {
                 if g >= games {
                     break;
                 }
-                let seq = bag_sequence(base + g, 70);
+                let mut seq = bag_sequence(base + g, 70);
+                // PICK_SEQ=ミノ順: 実機のミノ順で始める(袋の切れ目まで使い、その先は種から)
+                if let Ok(q) = std::env::var("PICK_SEQ") {
+                    let q: Vec<Piece> = q.chars().filter_map(Piece::from_char).collect();
+                    let n = q.len() / 7 * 7;
+                    seq.splice(..n, q[..n].iter().copied());
+                }
                 // PICK_EACH: 組めるテンプレすべてで組ませ、見積もりと結果を1行ずつ出す(ミノ順,テンプレ,TST,TSD,パフェの見込み,段階,TST→パフェ,火力)
                 if std::env::var("PICK_EACH").is_ok() {
                     let mut root = Root { queue: seq[..6].to_vec(), ..Root::default() };

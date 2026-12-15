@@ -35,6 +35,16 @@ pub struct Weights {
     pub height_upper_quarter: f32,
     /// 一番低い列を井戸とみなしたときの、テトリスで消せる深さ
     pub tetris_well_depth: f32,
+    /// 盤面(せり上がりを含む)がこの段数を超えたら、深すぎるテトリスの井戸を評価しない(0 なら使わない)。4段かけて徐々に効かせる。
+    /// 【2026-12-15・ユーザー「直す」】実機で、井戸を7〜8段まで深くして I を待つ間に14段まで積み、おじゃまで埋まって2局負けた。
+    /// 井戸の点は1段ごとに付き上限が無いので、高さの減点と打ち消し合っていた
+    pub high_well_height: u32,
+    /// `high_well_height` を超えた時、井戸のうちこの段数までは `tetris_well_depth` の点を付ける
+    pub high_well_rows: u32,
+    /// `high_well_height` を超えた時の、`high_well_rows` より深い1段ごとの点
+    pub high_well_extra: f32,
+    /// `high_well_height` を超えた時に、B2B を切って1〜3列を消した手に足す点(井戸の口をふさいで上だけ消し、低くする手)
+    pub high_skim: f32,
     /// T溝に T を入れたときに消える行数(0〜3)ごとの点
     pub tslot: [f32; 4],
     pub has_back_to_back: f32,
@@ -505,6 +515,10 @@ impl Default for Weights {
             height_upper_half: -1.5,
             height_upper_quarter: -5.0,
             tetris_well_depth: 0.3,
+            high_well_height: 0,
+            high_well_rows: 4,
+            high_well_extra: 0.0,
+            high_skim: 0.0,
             tslot: [0.1, 1.5, 2.0, 4.0],
             has_back_to_back: 0.5,
             wasted_t: -1.5,
@@ -669,6 +683,16 @@ pub fn reward(w: &Weights, rules: &Rules, mv: &Move, result: &ClearResult) -> f3
     r
 }
 
+/// 盤面の高さ `top` が `Weights::high_well_height` をどれだけ超えたか(0〜1。4段超えたら1)。
+fn high_ratio(w: &Weights, top: u32) -> f32 {
+    if w.high_well_height == 0 { 0.0 } else { (top.saturating_sub(w.high_well_height) as f32 / 4.0).min(1.0) }
+}
+
+/// 高い盤面で、B2B を切って1〜3列を消した手の点(`Weights::high_skim`)。`top` は置く前の高さ(せり上がりを含む)。
+pub fn high_skim_value(w: &Weights, result: &ClearResult, top: u32) -> f32 {
+    if result.back_to_back_broken && (1..=3).contains(&result.lines) { w.high_skim * high_ratio(w, top) } else { 0.0 }
+}
+
 /// 盤面の評価。
 pub fn evaluate(w: &Weights, rules: &Rules, board: &Board, back_to_back: bool, ctx: &EvalContext) -> f32 {
     let (t_available, garbage) = (ctx.t_available, ctx.garbage);
@@ -787,7 +811,10 @@ pub fn evaluate(w: &Weights, rules: &Rules, board: &Board, back_to_back: bool, c
     let full_except_well =
         board.cols.iter().enumerate().filter(|&(x, _)| x != well_x).fold(!0u64, |acc, (_, &c)| acc & c);
     let depth = (full_except_well >> well_h).trailing_ones();
-    e += w.tetris_well_depth * depth as f32;
+    // 高い時は、深すぎる分の点を `high_well_extra` に寄せていく
+    let deep = if w.high_well_height > 0 { depth.saturating_sub(w.high_well_rows) as f32 } else { 0.0 };
+    let high = high_ratio(w, board.max_height() + garbage.extra_height);
+    e += w.tetris_well_depth * depth as f32 + high * (w.high_well_extra - w.tetris_well_depth) * deep;
     // 井戸の列の位置(端の列・端から2列目は TSD ドネイトと両立しにくい)
     if depth > 0 {
         let d = depth.min(4) as f32;
@@ -1169,6 +1196,27 @@ fn tslot_right(board: &Board) -> Option<PieceLocation> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 高い時は深すぎる井戸の点を付けない() {
+        // 【2026-12-15・実機 debug_log_20261215_214854 の負け2局】
+        let rules = Rules::ppt2();
+        let board = |rows: usize| Board::from_rows(&vec![".#########"; rows]);
+        let w = Weights { tetris_well_depth: 2.0, high_well_height: 10, ..Weights::default() };
+        let off = Weights { high_well_height: 0, ..w.clone() };
+        let diff = |rows: usize| {
+            let ctx = EvalContext::default();
+            evaluate(&w, &rules, &board(rows), false, &ctx) - evaluate(&off, &rules, &board(rows), false, &ctx)
+        };
+        assert_eq!(diff(10), 0.0, "10段までは変わらない");
+        assert!((diff(12) + 8.0).abs() < 1e-3, "12段は深すぎる8段の分が半分 {}", diff(12));
+        assert!((diff(14) + 20.0).abs() < 1e-3, "14段は深すぎる10段の分が無い {}", diff(14));
+        let skim = ClearResult { lines: 1, back_to_back_broken: true, ..Default::default() };
+        let w = Weights { high_skim: 6.0, ..w };
+        assert_eq!(high_skim_value(&w, &skim, 14), 6.0);
+        assert_eq!(high_skim_value(&w, &skim, 10), 0.0);
+        assert_eq!(high_skim_value(&w, &ClearResult { lines: 1, ..Default::default() }, 14), 0.0, "B2B を切らない消し方には付けない");
+    }
 
     fn rules() -> Rules {
         Rules::ppt2()

@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use crate::opening::Opening;
 use crate::strategy::Strategy;
 use crate::eval::{
-    battle_value, c4w_danger_fire_value, c4w_donate_fire_value, c4w_early_fire_value, c4w_fill_value, counter_fire_value, evaluate, low_clear_value, opponent_threat, ren_potential, reward, rival_fire_value, ren_cut_value, ren_pressure, t_notch_fill_value, tsd_fire_value, BattleContext, EvalContext, Garbage, Weights,
+    battle_value, c4w_danger_fire_value, c4w_donate_fire_value, c4w_early_fire_value, c4w_fill_value, counter_fire_value, evaluate, high_skim_value, low_clear_value, opponent_threat, ren_potential, reward, rival_fire_value, ren_cut_value, ren_pressure, t_notch_fill_value, tsd_fire_value, BattleContext, EvalContext, Garbage, Weights,
 };
 use tetrisai_core::{generate_into, Board, ClearResult, Move, Piece, Placement, PlayerState, Rules, Spawn};
 
@@ -443,7 +443,7 @@ pub fn search(
                         } else {
                             0.0
                         }
-                        + reward(weights, rules, mv, &result)
+                        + reward(weights, rules, mv, &result) + high_skim_value(weights, &result, parent.state.board.max_height() + parent.risen)
                         + if root.no_c4w { 0.0 } else { ren_cut_value(weights, parent.state.consecutive_clears, result.lines, &state.board, ren_pressure(weights, incoming_total - parent.consumed, &battle)) }
                         + if root.no_c4w { 0.0 } else { c4w_fill_value(weights, &parent.state.board, &state.board, result.lines) }
                             + if root.opening.is_active() { 0.0 } else { t_notch_fill_value(weights, &parent.state.board, &state.board, result.lines) }
@@ -640,7 +640,7 @@ pub fn search(
                             } else {
                                 0.0
                             }
-                            + reward(weights, rules, mv, &result)
+                            + reward(weights, rules, mv, &result) + high_skim_value(weights, &result, node.state.board.max_height() + node.risen)
                             + if root.no_c4w { 0.0 } else { ren_cut_value(weights, node.state.consecutive_clears, result.lines, &state.board, ren_pressure(weights, incoming_total - node.consumed, &battle)) }
                             + if root.no_c4w { 0.0 } else { c4w_fill_value(weights, &node.state.board, &state.board, result.lines) }
                             + if root.opening.is_active() { 0.0 } else { t_notch_fill_value(weights, &node.state.board, &state.board, result.lines) }
