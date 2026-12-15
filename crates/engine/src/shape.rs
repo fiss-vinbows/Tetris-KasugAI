@@ -52,6 +52,50 @@ pub fn tsd_slots(board: &Board) -> Vec<(i8, i8)> {
     slots
 }
 
+/// 一番上にある T字のくぼみ(1マスの穴の上に、その両隣も空いた3マスの空きがある形)の、T の中心と、屋根の有無。
+///
+/// `tsd_slots` と違い、屋根がまだ無い形も見つける。ほかのマスはどちらの行も埋まっていて、穴の列の上が開いていること、
+/// 両肩の上が両方ふさがってはいないこと(T が入れない)を条件にする。
+fn top_notch(board: &Board) -> Option<(i8, i8, bool)> {
+    let top = board.max_height();
+    for y in (1..top).rev() {
+        let empty = !row(board, y) & ROW_FULL;
+        let below = !row(board, y - 1) & ROW_FULL;
+        if empty.count_ones() != 3 || below.count_ones() != 1 {
+            continue;
+        }
+        let x = below.trailing_zeros() as i8;
+        if x < 1 || x > WIDTH as i8 - 2 || empty != 0b111u16 << (x - 1) || board.cols[x as usize] >> y != 0 {
+            continue;
+        }
+        let (left, right) = (board.occupied((x - 1, y as i8 + 1)), board.occupied((x + 1, y as i8 + 1)));
+        if !(left && right) {
+            return Some((x, y as i8, left || right));
+        }
+    }
+    None
+}
+
+/// T字のくぼみの数え上げ。(今あるくぼみに屋根がまだ無いか, 続けて TSD を撃てるくぼみの重なりの数(3つまで))。
+///
+/// 重なりは、上のくぼみに T を入れて2行消した後の盤面で、次のくぼみを探して数える。屋根は後からかけられるものとして数える。
+/// 【2026-12-15・ユーザー(画像)】ダブルダガーは、下から `####.#####`・`###...####`・`####.#####`・`###...####` と重ね、
+/// 片方の肩に屋根をかけた形。1つ目の TSD の後に屋根が落ちてきて、2つ目の溝の屋根になる
+pub fn t_notches(board: &Board) -> (bool, u32) {
+    let Some(first) = top_notch(board) else { return (false, 0) };
+    let mut b = *board;
+    let mut n = 0;
+    while let Some((x, y, _)) = top_notch(&b) {
+        n += 1;
+        b.place(&PieceLocation { piece: Piece::T, rotation: Rotation::South, x, y });
+        b.remove_lines(b.full_lines());
+        if n == 3 {
+            break;
+        }
+    }
+    (!first.2, n)
+}
+
 /// TST の溝(縦向きの T を入れると3行消える形)の、T の置き場所の一覧。
 ///
 /// 出っ張りが右の T(東向き、中心 (x, y))なら: y−1 行目と y+1 行目の空きがちょうど x の1マス、
@@ -682,6 +726,23 @@ pub fn spawn_danger(board: &Board) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn t字のくぼみとダブルダガー() {
+        // 【2026-12-15・ユーザーの画像】ダブルダガー: 1つ目の TSD の後、屋根が落ちて2つ目の溝の屋根になる
+        let dagger = Board::from_rows(&["####......", "###...####", "####.#####", "###...####", "####.#####"]);
+        assert_eq!(t_notches(&dagger), (false, 2), "屋根があり、続けて2回撃てる");
+        // 屋根をかける前も、重なりは2つと数える
+        let open = Board::from_rows(&["###...####", "####.#####", "###...####", "####.#####"]);
+        assert_eq!(t_notches(&open), (true, 2));
+        // 深い1列の溝の上のくぼみ(実機の678手目): 撃てるのは1回
+        let deep = Board::from_rows(&["###...####", "####.#####", "####.#####"]);
+        assert_eq!(t_notches(&deep), (true, 1));
+        // くぼみを S で埋めた形と、両肩がふさがって T が入らない形は数えない
+        assert_eq!(t_notches(&Board::from_rows(&["####..####", "####.#####", "####.#####"])), (false, 0));
+        assert_eq!(t_notches(&Board::from_rows(&["####.#####", "###...####", "####.#####"])), (false, 0));
+        assert_eq!(t_notches(&Board::default()), (false, 0));
+    }
 
     #[test]
     fn c4wの中のtsdドネイト() {

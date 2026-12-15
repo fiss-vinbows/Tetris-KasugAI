@@ -200,6 +200,15 @@ pub struct Weights {
     /// 重ねた TSD の溝(ダブルダガーなど)の2つ目以降1つあたり。【2026-11-07・ユーザー】盤面が低い時は TSD のソフトドロップに
     /// 時間がかかるので、すぐ撃たずに溝をためて、相手の攻撃を受けてからカウンターする
     pub tsd_stock: f32,
+    /// 屋根がまだ無い T字のくぼみ(`shape::t_notches`)がある形。
+    /// 【2026-12-15・ユーザー「T字のくぼみをTSDドネイトでなくテトリスにしようとする癖が見られました。まあまあな手数をかけて
+    /// テトリスにするぐらいならダブルダガーなど合理的な組み方があると思います」】屋根のある溝にしか点が無く、くぼみを S・Z で埋めていた
+    pub t_notch: f32,
+    /// T字のくぼみ(`shape::t_notches`)を、消さずに埋めて減らした手の、減ったくぼみ1つあたり(負の数)。
+    /// 形の点(`t_notch`)だけでは、TSD でもテトリスでも最後にはくぼみが無くなるので差が付かなかった(実機の192場面)
+    pub t_notch_fill: f32,
+    /// 重なった T字のくぼみ(ダブルダガー)の2つ目以降1つあたり。`tsd_stock` と違い、屋根がまだ無くても数える
+    pub t_dagger: f32,
     /// 予告が無く、盤面が `tsd_hold_height` 以下の時に TSD を撃った手
     pub tsd_low_fire: f32,
     /// 予告があるのに TSD・TST を撃った手(受けてからのカウンター)
@@ -538,6 +547,9 @@ impl Default for Weights {
             pivot_opening_rows: 0,
             c4w_response: 0,
             tsd_stock: 0.0,
+            t_notch: 0.0,
+            t_notch_fill: 0.0,
+            t_dagger: 0.0,
             tsd_low_fire: 0.0,
             tsd_counter: 0.0,
             tsd_hold_height: 8,
@@ -703,6 +715,13 @@ pub fn evaluate(w: &Weights, rules: &Rules, board: &Board, back_to_back: bool, c
     }
     if w.imperial_cross != 0.0 {
         e += w.imperial_cross * shape::imperial_crosses(board).min(1) as f32;
+    }
+    if w.t_notch != 0.0 || w.t_dagger != 0.0 {
+        let (open, chain) = shape::t_notches(board);
+        if open {
+            e += w.t_notch;
+        }
+        e += w.t_dagger * chain.saturating_sub(1) as f32;
     }
     if w.tsd_stock != 0.0 {
         e += w.tsd_stock * tsd_chain(board).saturating_sub(1) as f32;
@@ -961,6 +980,18 @@ pub fn c4w_early_fire_value(w: &Weights, before: &Board, after: &Board, lines: u
         return 0.0;
     }
     w.c4w_early_fire * (target - rows) as f32
+}
+
+/// T字のくぼみを、消さずに埋めた手の点(`Weights::t_notch_fill`)。屋根をかけただけなら、くぼみは残っているので付けない。
+pub fn t_notch_fill_value(w: &Weights, before: &Board, after: &Board, lines: u32) -> f32 {
+    if w.t_notch_fill == 0.0 || lines > 0 {
+        return 0.0;
+    }
+    let had = shape::t_notches(before).1;
+    if had == 0 {
+        return 0.0;
+    }
+    w.t_notch_fill * had.saturating_sub(shape::t_notches(after).1) as f32
 }
 
 /// 危ない時に、組んだ C4W の REN で消した手の点(`Weights::c4w_danger_fire`)。引数は `c4w_early_fire_value` と同じ。
@@ -1313,6 +1344,19 @@ mod tests {
         assert_eq!(gain(&fixed, &ctx), 0.0, "高さ15は決まった線(14)を超えるので C4W の点が無い");
         assert!(gain(&safety, &ctx) > 0.0, "組み切っていて、15段なら持ちこたえられる");
         assert_eq!(gain(&safety, &ctx_threat), 0.0, "相手がすぐ6行撃てるなら持ちこたえられない");
+    }
+
+    #[test]
+    fn t字のくぼみを埋めた手を減点する() {
+        let w = Weights { t_notch_fill: -3.0, ..Weights::default() };
+        let notch = Board::from_rows(&["###...####", "####.#####", "####.#####"]);
+        let roofed = Board::from_rows(&["####......", "###...####", "####.#####", "####.#####"]);
+        let filled = Board::from_rows(&["##........", "####..####", "####.#####", "####.#####"]);
+        assert_eq!(t_notch_fill_value(&w, &notch, &filled, 0), -3.0, "S などで埋めた");
+        assert_eq!(t_notch_fill_value(&w, &notch, &roofed, 0), 0.0, "屋根をかけただけ");
+        assert_eq!(t_notch_fill_value(&w, &notch, &Board::default(), 2), 0.0, "TSD などで消した手には付けない");
+        assert_eq!(t_notch_fill_value(&w, &filled, &filled, 0), 0.0, "もともとくぼみが無い");
+        assert_eq!(t_notch_fill_value(&Weights::default(), &notch, &filled, 0), 0.0, "既定では効かない");
     }
 
     #[test]
