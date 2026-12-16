@@ -4,6 +4,7 @@
 //! 使い方: deep_well_probe <場面のファイル> <重みの TOML> <設定,設定..> [場面ごとの回数] [並列の数]
 //! 場面: 名前 自分の盤面 相手の盤面 HOLD ミノ6個 …(1行1場面)。設定: 高さ:段数:深い1段の点:B2Bを切る時の点(0 で元のまま)。
 //! または w高さ:点 で、打てるテトリスの先延ばしの減点(tetris_wait_height・tetris_wait)だけを変える
+//! または r点:高さ:点で、途中で切れる REN の減点(ren_short・ren_short_height)と C4W 中の TST の溝の減点(c4w_tst)だけを変える
 //! 先頭に f を付けた設定(f0 など)は、飛んでいる途中のおじゃま(DEEP_FLIGHT 手。既定 0)を見せる。付けなければ届くまで見せない
 //! 環境変数 DEEP_GARBAGE=間隔:行数(既定 7:4)・DEEP_HANDS=手数(既定 30)・DEEP_FIRST=1 なら場面ごとの1手目だけ出す
 
@@ -22,8 +23,9 @@ impl Rng {
     }
 }
 
-/// 1回の結果: 生き残ったか・送った行数(相殺を含む)・テトリスの数・最後の高さ・B2B を切った数
-type Out = (bool, u32, u32, u32, u32);
+/// 1回の結果: 生き残ったか・送った行数(相殺を含む)・テトリスの数・最後の高さ・B2B を切った数・
+/// 2〜6回で切れた REN の数・7回以上続いた REN の数・T スピン2列以上の数・かかった時間(ms。1手 250 + 消去の演出 600)
+type Out = (bool, u32, u32, u32, u32, u32, u32, u32, u32);
 
 #[allow(clippy::too_many_arguments)]
 fn run(line: &str, w: &Weights, rules: &Rules, seed: u64, hands: usize, garbage: (usize, u32), first: bool, flight: u32, seen: bool) -> Out {
@@ -37,7 +39,8 @@ fn run(line: &str, w: &Weights, rules: &Rules, seed: u64, hands: usize, garbage:
     root.queue = v[4].chars().filter_map(Piece::from_char).collect();
     root.opponent = Some(Opponent { board: opp, incoming: 0, gauge: 0, back_to_back: false });
     let mut bag: Vec<Piece> = Vec::new();
-    let mut out: Out = (true, 0, 0, 0, 0);
+    let mut out: Out = (true, 0, 0, 0, 0, 0, 0, 0, 0);
+    let mut chain = 0;
     let mut pending = 0u32;
     // 飛んでいる途中のおじゃま (行数, 届くまでの手数)
     let mut flying: Vec<(u32, u32)> = Vec::new();
@@ -68,6 +71,15 @@ fn run(line: &str, w: &Weights, rules: &Rules, seed: u64, hands: usize, garbage:
         out.1 += r.attack;
         out.2 += (r.lines == 4) as u32;
         out.4 += r.back_to_back_broken as u32;
+        out.7 += (r.lines >= 2 && r.spin == tetrisai_core::Spin::Full) as u32;
+        out.8 += 250 + if r.lines > 0 { 600 } else { 0 };
+        if r.lines > 0 {
+            chain += 1;
+        } else {
+            out.5 += (2..=6).contains(&chain) as u32;
+            out.6 += (chain >= 7) as u32;
+            chain = 0;
+        }
         root.play(&c.mv.placement, rules);
         // 届いている予告、飛んでいる途中の順に相殺する
         let mut left = r.attack.saturating_sub(pending);
@@ -114,6 +126,10 @@ fn main() {
             if let Some(rest) = s.strip_prefix('w') {
                 let (h, p) = rest.split_once(':').unwrap();
                 return Weights { tetris_wait_height: h.parse().unwrap(), tetris_wait: p.parse().unwrap(), ..base.clone() };
+            }
+            if let Some(rest) = s.strip_prefix('r') {
+                let v: Vec<f32> = rest.split(':').map(|x| x.parse().unwrap()).collect();
+                return Weights { ren_short: v[0], ren_short_height: v[1] as u32, c4w_tst: v[2], ..base.clone() };
             }
             let v: Vec<f32> = s.split(':').map(|x| x.parse().unwrap()).collect();
             let mut w = base.clone();
@@ -164,11 +180,15 @@ fn main() {
     for (k, spec) in specs.iter().enumerate() {
         let dead = stat(&|r| !r[k].0 as u8 as f64);
         let dd = stat(&|r| !r[k].0 as u8 as f64 - !r[0].0 as u8 as f64);
+        let rate = |o: &Out| 1000.0 * o.1 as f64 / o.8.max(1) as f64;
+        let dr = stat(&|r| rate(&r[k]) - rate(&r[0]));
         let da = stat(&|r| r[k].1 as f64 - r[0].1 as f64);
         println!(
-            "{spec:<12} 負け {:5.1}% (差 {:+.1}±{:.1}) 火力 {:5.1} (差 {:+.2}±{:.2}) テトリス {:.2} B2Bを切った {:.2} 最後の高さ {:.1}",
+            "{spec:<12} 負け {:5.1}% (差 {:+.1}±{:.1}) 火力 {:5.1} (差 {:+.2}±{:.2}) テトリス {:.2} B2Bを切った {:.2} 最後の高さ {:.1} 短いREN {:.2} 長いREN {:.2} TSD以上 {:.2} 毎秒の火力 {:.3} (差 {:+.3}±{:.3})",
             100.0 * dead.0, 100.0 * dd.0, 100.0 * dd.1, stat(&|r| r[k].1 as f64).0, da.0, da.1,
-            stat(&|r| r[k].2 as f64).0, stat(&|r| r[k].4 as f64).0, stat(&|r| r[k].3 as f64).0
+            stat(&|r| r[k].2 as f64).0, stat(&|r| r[k].4 as f64).0, stat(&|r| r[k].3 as f64).0,
+            stat(&|r| r[k].5 as f64).0, stat(&|r| r[k].6 as f64).0, stat(&|r| r[k].7 as f64).0,
+            stat(&|r| rate(&r[k])).0, dr.0, dr.1
         );
     }
 }

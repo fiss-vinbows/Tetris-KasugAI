@@ -207,6 +207,23 @@ pub struct Weights {
     /// `ren_cut_calm` で「追撃が来そう」とみなす、相手が次に撃てる攻撃の見積もり(`opponent_threat`)の行数(0 なら 4)
     #[serde(default)]
     pub ren_cut_threat: u32,
+    /// 見えているツモの途中で切れる REN(2回以上続く消去)の、弱い消去(Tスピンでもパフェでもない1〜3列消し)1回あたり。
+    /// REN が切れた手でまとめて付けるので、見えているツモを全部使って続く REN には付かない。
+    /// 1人打ちの比較(短い REN を始めた161場面×3)では −2・14段で短い REN が約1割減り、毎秒の火力が約1%増えた。−4 以上は火力が落ちた。
+    /// 穴を減らす消去を数えない案も試したが、良くならなかった
+    /// 【2026-12-16・ユーザー「見えているツモをすべてRENとして繋げられない場合、なるべくREN消化をやめて火力重視となりませんか？」】
+    /// 実機2回(debug_log_20261216_190933・201145)の2〜6回で切れた REN は消した1行あたりの攻撃が約1.0で、7回以上の REN(1.64)や
+    /// 1回だけの消去(1.41)より弱く、テトリスや TSD の材料を減らしていた
+    #[serde(default)]
+    pub ren_short: f32,
+    /// `ren_short` で数える、消す前の高さ(せり上がりを含む)の上限。これより高い時は下げるのを優先して数えない。0 なら制限しない
+    #[serde(default)]
+    pub ren_short_height: u32,
+    /// C4W の積み込み中(中あけ2行以上)に、中央4列へ TST の溝を作った手。序盤のテンプレの間は使わない。
+    /// 【2026-12-16・ユーザー「C4Wを積み込む時にTSTドネイトを作ろうとする癖がありました」】実機(debug_log_20261216_201145 の4287手目)で、
+    /// 中あけを4行組んだ底へ T と J を入れて TST の溝に変えていた。溝が中あけの種をふさぎ、REN も火力も失う
+    #[serde(default)]
+    pub c4w_tst: f32,
     /// 自分の高さ + 相手の C4W の火力が天井を超えた1行あたり(2026-11-07。相手の貯めた REN を受け切れる高さに保つ)
     pub ren_threat_overflow: f32,
     /// 序盤の作戦の途中でも、相手の C4W の行数がこの値以上なら序盤を切り上げる(0 なら切り上げない)
@@ -575,6 +592,9 @@ impl Default for Weights {
             dodge_min_height: 0,
             dodge_needs_no_well: false,
             ren_cut_threat: 0,
+            ren_short: 0.0,
+            ren_short_height: 0,
+            c4w_tst: 0.0,
             ren_threat_overflow: 0.0,
             pivot_opening_rows: 0,
             c4w_response: 0,
@@ -1098,6 +1118,25 @@ pub fn ren_cut_value(w: &Weights, prior: u32, lines: u32, board: &Board, pressur
         return 0.0;
     }
     w.ren_cut
+}
+
+/// `ren_short` で数える弱い消去か。`pending` は置く前に残っている予告(相殺に使う消去は数えない)、`top` は置く前の高さ。
+pub fn ren_short_weak(w: &Weights, result: &ClearResult, pending: u32, top: u32) -> bool {
+    w.ren_short != 0.0
+        && (1..=3).contains(&result.lines)
+        && result.spin == tetrisai_core::Spin::None
+        && !result.perfect_clear
+        && pending == 0
+        && (w.ren_short_height == 0 || top <= w.ren_short_height)
+}
+
+/// C4W の積み込み中に、中央4列へ TST の溝を作った手の点(`Weights::c4w_tst`)。
+pub fn c4w_tst_value(w: &Weights, before: &Board, after: &Board, lines: u32) -> f32 {
+    if w.c4w_tst == 0.0 || lines > 0 || shape::center_well_rows(before) < 2 {
+        return 0.0;
+    }
+    let center = |b: &Board| shape::tst_slots(b).iter().filter(|l| (3..=6).contains(&l.x)).count();
+    if center(after) > center(before) { w.c4w_tst } else { 0.0 }
 }
 
 /// 追撃が来そうか(`ren_cut_calm` で使う)。`pending` はこの手を置く前に残っている予告(まだ打ち消していない行数)。

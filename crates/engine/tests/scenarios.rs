@@ -614,3 +614,64 @@ fn 高い時は打てるテトリスをすぐ打つ() {
         }
     }
 }
+
+/// 実機(debug_log_20261216_201145、Noel 対 CC2)の4287手目で、中あけを組んだ C4W の底を TST の溝に変えた場面。
+/// 【2026-12-16・ユーザー「C4Wを積み込む時にTSTドネイトを作ろうとする癖がありました」】`c4w_tst` で作らなくなる。
+#[test]
+fn c4wの積み込み中にtstの溝を作らない() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/weights/noel.toml");
+    let noel: Weights = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let rows = "........##/.......###/..##...###/####...###/###....###/###....###/###..#.###/###.######/####.#####/######.###/######.###/########.#/########.#/########.#";
+    let root = Root {
+        state: PlayerState::new(Board::from_rows(&rows.split('/').collect::<Vec<_>>())),
+        hold: Some(Piece::Z),
+        queue: "JSLIIZ".chars().filter_map(Piece::from_char).collect(),
+        ..Default::default()
+    };
+    let made = |w: &Weights| {
+        let options = SearchOptions { width: 128, max_depth: 6, speculate: false };
+        let mv = search(&root, &options, w, &Rules::ppt2(), &|| false).unwrap().candidates[0].mv;
+        let mut after = root.state;
+        after.apply(&mv.placement, &Rules::ppt2());
+        tetrisai_engine::shape::tst_slots(&after.board).len()
+    };
+    assert_eq!(made(&noel), 1, "減点なしでは実機と同じく溝を作る");
+    assert_eq!(made(&Weights { c4w_tst: -10.0, ..noel }), 0);
+}
+
+/// `ren_short`: 見えているツモの途中で切れる REN だけを減点し、減点を大きくすれば弱い REN を始めない。
+/// 【2026-12-16・ユーザー「見えているツモをすべてRENとして繋げられない場合、なるべくREN消化をやめて火力重視」】
+#[test]
+fn 途中で切れる弱いrenを減らす() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/weights/noel.toml");
+    let noel: Weights = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let rules = Rules::ppt2();
+    // 右端の井戸の上に、1列ずつ消せる出っ張りがある盤面。I が来ないので、続けても数回で切れる
+    let root = Root {
+        state: PlayerState::new(Board::from_rows(&["######....", "#######...", "########..", "########..", "#########.", "#########.", "#########."])),
+        hold: Some(Piece::O),
+        queue: "JLSZTO".chars().filter_map(Piece::from_char).collect(),
+        ..Default::default()
+    };
+    // 読み筋の中で切れた REN(2回以上)の、弱い消去の数
+    let weak = |w: &Weights| {
+        let options = SearchOptions { width: 128, max_depth: 6, speculate: false };
+        let r = search(&root, &options, w, &rules, &|| false).unwrap();
+        let mut state = root.state;
+        let (mut n, mut run) = (0, 0);
+        for m in &r.plan {
+            let before = state.consecutive_clears;
+            let res = state.apply(&m.placement, &rules);
+            if res.lines == 0 {
+                n += if before >= 2 { run } else { 0 };
+                run = 0;
+            } else if res.spin == Spin::None && res.lines < 4 && !res.perfect_clear {
+                run += 1;
+            }
+        }
+        n
+    };
+    let strong = Weights { ren_short: -1000.0, ..noel.clone() };
+    assert_eq!(weak(&strong), 0);
+    assert!(weak(&Weights { ren_short: 1000.0, ..noel }) > 0, "減点の条件が読み筋と合わない");
+}

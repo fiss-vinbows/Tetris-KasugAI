@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use crate::opening::Opening;
 use crate::strategy::Strategy;
 use crate::eval::{
-    battle_value, c4w_danger_fire_value, c4w_donate_fire_value, c4w_early_fire_value, c4w_fill_value, counter_fire_value, evaluate, high_skim_value, low_clear_value, opponent_threat, ren_potential, reward, rival_fire_value, ren_cut_value, ren_pressure, t_notch_fill_value, tetris_wait_value, tsd_fire_value, BattleContext, EvalContext, Garbage, Weights,
+    battle_value, c4w_danger_fire_value, c4w_donate_fire_value, c4w_early_fire_value, c4w_fill_value, c4w_tst_value, counter_fire_value, evaluate, high_skim_value, low_clear_value, opponent_threat, ren_potential, reward, rival_fire_value, ren_cut_value, ren_pressure, ren_short_weak, t_notch_fill_value, tetris_wait_value, tsd_fire_value, BattleContext, EvalContext, Garbage, Weights,
 };
 use tetrisai_core::{generate_into, Board, ClearResult, Move, Piece, Placement, PlayerState, Rules, Spawn};
 
@@ -181,7 +181,7 @@ pub struct SearchResult {
 const LOCK_OUT_Y: i8 = 20;
 
 /// 同じ局面をまとめるための鍵(盤面・HOLD・次のミノの位置・B2B・REN・予告の片付いた量・せり上がった量・届く攻撃)。
-type NodeKey = (Board, Option<Piece>, usize, bool, u32, u32, u32, u32, u32, u8);
+type NodeKey = (Board, Option<Piece>, usize, bool, u32, u32, u32, u32, u32, u8, u8);
 
 struct Node {
     state: PlayerState,
@@ -206,6 +206,8 @@ struct Node {
     burst: u32,
     /// この局面までに1回にまとめて届く攻撃の最大
     chunk: u32,
+    /// 今の REN で、読みの中で打った弱い消去の数(`Weights::ren_short`)
+    weak: u8,
     /// 序盤のテンプレの図どおりに置き続けているか。0 なら外れた。1 以上なら 1 + これまでに撃った回数(テンプレを選んでからの合計)。
     /// 【2026-11-08・ユーザー】撃った回数が `TEMPLATE_CLEARS` に届くまで(TST→TSD)続ける。
     on_template: u8,
@@ -314,6 +316,7 @@ pub fn search(
         outgoing: 0,
         burst: if root.state.consecutive_clears > 0 { root.gauge } else { 0 },
         chunk: 0,
+        weak: 0,
         on_template: if let Opening::Template(t) = &root.opening { 1 + t.clears as u8 } else { 0 },
     }]];
     let incoming_total: u32 = root.incoming.iter().map(|g| g.lines).sum();
@@ -462,6 +465,17 @@ pub fn search(
                                 incoming_total - parent.consumed,
 )
                         };
+                    // 見えているツモの途中で切れた REN(2026-12-16)。弱い消去を数えておき、切れた手でまとめて減点する
+                    let mut weak = 0;
+                    if !root.opening.is_active() {
+                        if result.lines > 0 {
+                            let top = parent.state.board.max_height() + parent.risen;
+                            weak = parent.weak + ren_short_weak(weights, &result, incoming_total - parent.consumed, top) as u8;
+                        } else if parent.state.consecutive_clears >= 2 {
+                            r += weights.ren_short * parent.weak as f32;
+                        }
+                        r += c4w_tst_value(weights, &parent.state.board, &state.board, result.lines);
+                    }
                     r += prior;
                     // 序盤のテンプレ: 図どおりの手に加点する。消した後は、消した回数が TEMPLATE_CLEARS に届くまで続ける
                     // (読みの中では消えた行を図から取り除かないので、消した後の加点は次に局面を受け取ってから)
@@ -531,6 +545,7 @@ pub fn search(
                         outgoing,
                         burst,
                         chunk,
+                        weak,
                         on_template,
                     };
                     let key = (
@@ -545,6 +560,7 @@ pub fn search(
                         // まとめて届く攻撃は早撃ちの評価でだけ使う(ほかの作戦では今までどおり同じ局面とみなして1つにまとめる)
                         if root.strategy == crate::strategy::Strategy::Rush { chunk } else { 0 },
                         on_template,
+                        weak,
                     );
                     match seen.get(&key) {
                         Some(&i) if children[i].score >= score => {}
