@@ -2,7 +2,8 @@
 //! 見えている6個の後のミノはランダム、おじゃまは決まった間隔で届く(相殺できる)。相手は動かない。
 //!
 //! 使い方: deep_well_probe <場面のファイル> <重みの TOML> <設定,設定..> [場面ごとの回数] [並列の数]
-//! 場面: 名前 自分の盤面 相手の盤面 HOLD ミノ6個 …(1行1場面)。設定: 高さ:段数:深い1段の点:B2Bを切る時の点(0 で元のまま)
+//! 場面: 名前 自分の盤面 相手の盤面 HOLD ミノ6個 …(1行1場面)。設定: 高さ:段数:深い1段の点:B2Bを切る時の点(0 で元のまま)。
+//! または w高さ:点 で、打てるテトリスの先延ばしの減点(tetris_wait_height・tetris_wait)だけを変える
 //! 環境変数 DEEP_GARBAGE=間隔:行数(既定 7:4)・DEEP_HANDS=手数(既定 30)・DEEP_FIRST=1 なら場面ごとの1手目だけ出す
 
 use std::sync::{atomic::{AtomicUsize, Ordering}, Mutex};
@@ -91,6 +92,10 @@ fn main() {
     let weights: Vec<Weights> = specs
         .iter()
         .map(|s| {
+            if let Some(rest) = s.strip_prefix('w') {
+                let (h, p) = rest.split_once(':').unwrap();
+                return Weights { tetris_wait_height: h.parse().unwrap(), tetris_wait: p.parse().unwrap(), ..base.clone() };
+            }
             let v: Vec<f32> = s.split(':').map(|x| x.parse().unwrap()).collect();
             let mut w = base.clone();
             if v[0] > 0.0 {

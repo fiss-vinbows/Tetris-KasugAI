@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use crate::opening::Opening;
 use crate::strategy::Strategy;
 use crate::eval::{
-    battle_value, c4w_danger_fire_value, c4w_donate_fire_value, c4w_early_fire_value, c4w_fill_value, counter_fire_value, evaluate, high_skim_value, low_clear_value, opponent_threat, ren_potential, reward, rival_fire_value, ren_cut_value, ren_pressure, t_notch_fill_value, tsd_fire_value, BattleContext, EvalContext, Garbage, Weights,
+    battle_value, c4w_danger_fire_value, c4w_donate_fire_value, c4w_early_fire_value, c4w_fill_value, counter_fire_value, evaluate, high_skim_value, low_clear_value, opponent_threat, ren_potential, reward, rival_fire_value, ren_cut_value, ren_pressure, t_notch_fill_value, tetris_wait_value, tsd_fire_value, BattleContext, EvalContext, Garbage, Weights,
 };
 use tetrisai_core::{generate_into, Board, ClearResult, Move, Piece, Placement, PlayerState, Rules, Spawn};
 
@@ -447,6 +447,7 @@ pub fn search(
                         + if root.no_c4w { 0.0 } else { ren_cut_value(weights, parent.state.consecutive_clears, result.lines, &state.board, ren_pressure(weights, incoming_total - parent.consumed, &battle)) }
                         + if root.no_c4w { 0.0 } else { c4w_fill_value(weights, &parent.state.board, &state.board, result.lines) }
                             + if root.opening.is_active() { 0.0 } else { t_notch_fill_value(weights, &parent.state.board, &state.board, result.lines) }
+                            + if root.opening.is_active() { 0.0 } else { tetris_wait_value(weights, &parent.state.board, options_here[..count].iter().any(|o| o.0 == Piece::I), mv.placement.location.piece, &result, parent.state.board.max_height() + parent.risen + incoming_total - parent.consumed) }
                             + if root.no_c4w || root.opening.is_active() { 0.0 } else { c4w_early_fire_value(weights, &parent.state.board, &state.board, result.lines, parent.state.consecutive_clears, parent.risen + incoming_total - parent.consumed, battle.opponent_threat) }
                             + if root.no_c4w || root.opening.is_active() { 0.0 } else { c4w_danger_fire_value(weights, &parent.state.board, &state.board, result.lines, parent.state.consecutive_clears, parent.risen + incoming_total - parent.consumed, battle.opponent_threat) }
                             + if root.no_c4w { 0.0 } else { c4w_donate_fire_value(weights, &parent.state.board, &result, incoming_total - parent.consumed) }
@@ -644,6 +645,7 @@ pub fn search(
                             + if root.no_c4w { 0.0 } else { ren_cut_value(weights, node.state.consecutive_clears, result.lines, &state.board, ren_pressure(weights, incoming_total - node.consumed, &battle)) }
                             + if root.no_c4w { 0.0 } else { c4w_fill_value(weights, &node.state.board, &state.board, result.lines) }
                             + if root.opening.is_active() { 0.0 } else { t_notch_fill_value(weights, &node.state.board, &state.board, result.lines) }
+                            + if root.opening.is_active() { 0.0 } else { tetris_wait_value(weights, &node.state.board, (piece == Piece::I || node.hold == Some(Piece::I)), mv.placement.location.piece, &result, node.state.board.max_height() + node.risen + incoming_total - node.consumed) }
                             + if root.no_c4w || root.opening.is_active() { 0.0 } else { c4w_early_fire_value(weights, &node.state.board, &state.board, result.lines, node.state.consecutive_clears, node.risen + incoming_total - node.consumed, battle.opponent_threat) }
                             + if root.no_c4w || root.opening.is_active() { 0.0 } else { c4w_danger_fire_value(weights, &node.state.board, &state.board, result.lines, node.state.consecutive_clears, node.risen + incoming_total - node.consumed, battle.opponent_threat) }
                             + if root.no_c4w { 0.0 } else { c4w_donate_fire_value(weights, &node.state.board, &result, incoming_total - node.consumed) }

@@ -585,3 +585,32 @@ fn 組んだc4wを埋めずにrenで撃つ() {
         assert!(clears.iter().take(4).all(|&(_, _, lines)| lines > 0), "予告{pending}: REN を続けずに真ん中を埋めた: {clears:?}");
     }
 }
+
+/// 実機(debug_log_20261216_181336、学習室の第261世代 対 CC2)で、I を HOLD したまま打てるテトリスを打たなかった場面。
+/// 1つ目は負けた5局目の 3392手目の前で、この直後に相手のパフェの10行が来て埋まった。
+/// 【2026-12-16・ユーザー「直す」】`tetris_wait`(noel.toml)で、高い時は先延ばしにせず打つ。
+#[test]
+fn 高い時は打てるテトリスをすぐ打つ() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/weights/noel.toml");
+    let noel: Weights = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert!(noel.tetris_wait < 0.0 && noel.counter.as_ref().is_none_or(|c| c.tetris_wait < 0.0), "Noel の重みで tetris_wait が入っていない");
+    let scenes = [
+        ("........##/.......###/.......###/####...###/######.###/######.###/######.###/######.###/######.###/######.###/.#########/####.#####", "ZTJSOL"),
+        ("##......../##.##...../####...#.#/#####.####/#####.####/#####.####/#####.####/#####.####/#####.####/#####.####/#####.####/#####.####", "LZTJSJ"),
+        (".#####..../.#####..#./######.###/######.###/######.###/######.###/.#########/.#########/.#########/######.###/######.###", "STJIZL"),
+    ];
+    for (rows, queue) in scenes {
+        for back_to_back in [true, false] {
+            let root = Root {
+                state: { let mut s = PlayerState::new(Board::from_rows(&rows.split('/').collect::<Vec<_>>())); s.back_to_back = back_to_back; s },
+                hold: Some(Piece::I),
+                queue: queue.chars().filter_map(Piece::from_char).collect(),
+                ..Default::default()
+            };
+            let (_, before) = first_move_clears(&root, &Weights { tetris_wait: 0.0, ..noel.clone() });
+            println!("減点なし B2B{back_to_back}: {before:?}");
+            let (lines, clears) = first_move_clears(&root, &noel);
+            assert_eq!(lines, 4, "{rows} B2B{back_to_back}: テトリスを先延ばしにした: {clears:?}");
+        }
+    }
+}

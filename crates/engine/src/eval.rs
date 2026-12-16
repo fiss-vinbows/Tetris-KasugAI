@@ -45,6 +45,12 @@ pub struct Weights {
     pub high_well_extra: f32,
     /// `high_well_height` を超えた時に、B2B を切って1〜3列を消した手に足す点(井戸の口をふさいで上だけ消し、低くする手)
     pub high_skim: f32,
+    /// 盤面(せり上がり・予告を含む)が `tetris_wait_height` 以上の時に、I を持っていて打てるテトリスを打たなかった1手ごとの点(負で減点)。
+    /// I をほかの所に置いた手は、次の I まで打てなくなるので2倍にする。Tスピンダブル以上とパフェには付けない。
+    /// 【2026-12-16・ユーザー「直す」】実機(debug_log_20261216_181336 の5局目)で、5段の井戸があるのに I を横に立て、次の I も
+    /// HOLD に入れたまま高さ12まで積み、10行のおじゃまで埋まった。先延ばしにしても点が減らないのが原因だった
+    pub tetris_wait: f32,
+    pub tetris_wait_height: u32,
     /// T溝に T を入れたときに消える行数(0〜3)ごとの点
     pub tslot: [f32; 4],
     pub has_back_to_back: f32,
@@ -519,6 +525,8 @@ impl Default for Weights {
             high_well_rows: 4,
             high_well_extra: 0.0,
             high_skim: 0.0,
+            tetris_wait: 0.0,
+            tetris_wait_height: 8,
             tslot: [0.1, 1.5, 2.0, 4.0],
             has_back_to_back: 0.5,
             wasted_t: -1.5,
@@ -693,6 +701,29 @@ pub fn high_skim_value(w: &Weights, result: &ClearResult, top: u32) -> f32 {
     if result.back_to_back_broken && (1..=3).contains(&result.lines) { w.high_skim * high_ratio(w, top) } else { 0.0 }
 }
 
+/// テトリスの井戸(一番低い列)の列と、その列だけを残して埋まっている段数。
+fn tetris_well(board: &Board) -> (usize, u32, u32) {
+    let (x, h) = (0..WIDTH).map(|x| (x, board.column_height(x))).min_by_key(|&(_, h)| h).unwrap();
+    let full = board.cols.iter().enumerate().filter(|&(k, _)| k != x).fold(!0u64, |acc, (_, &c)| acc & c);
+    (x, h, (full >> h).trailing_ones())
+}
+
+/// 高い盤面で、打てるテトリスを打たなかった手の点(`Weights::tetris_wait`)。`has_i` は操作ミノか HOLD が I か、
+/// `top` は置く前の高さ(せり上がり・予告を含む)。
+pub fn tetris_wait_value(w: &Weights, before: &Board, has_i: bool, placed: Piece, result: &ClearResult, top: u32) -> f32 {
+    if w.tetris_wait == 0.0
+        || !has_i
+        || top < w.tetris_wait_height
+        || result.lines == 4
+        || result.perfect_clear
+        || (result.spin == Spin::Full && result.lines >= 2)
+        || tetris_well(before).2 < 4
+    {
+        return 0.0;
+    }
+    w.tetris_wait * if placed == Piece::I { 2.0 } else { 1.0 }
+}
+
 /// 盤面の評価。
 pub fn evaluate(w: &Weights, rules: &Rules, board: &Board, back_to_back: bool, ctx: &EvalContext) -> f32 {
     let (t_available, garbage) = (ctx.t_available, ctx.garbage);
@@ -807,10 +838,7 @@ pub fn evaluate(w: &Weights, rules: &Rules, board: &Board, back_to_back: bool, c
     e += w.cell_coveredness * coveredness as f32;
 
     // テトリスの井戸の深さ
-    let (well_x, well_h) = (0..WIDTH).map(|x| (x, board.column_height(x))).min_by_key(|&(_, h)| h).unwrap();
-    let full_except_well =
-        board.cols.iter().enumerate().filter(|&(x, _)| x != well_x).fold(!0u64, |acc, (_, &c)| acc & c);
-    let depth = (full_except_well >> well_h).trailing_ones();
+    let (well_x, well_h, depth) = tetris_well(board);
     // 高い時は、深すぎる分の点を `high_well_extra` に寄せていく
     let deep = if w.high_well_height > 0 { depth.saturating_sub(w.high_well_rows) as f32 } else { 0.0 };
     let high = high_ratio(w, board.max_height() + garbage.extra_height);
@@ -1216,6 +1244,25 @@ mod tests {
         assert_eq!(high_skim_value(&w, &skim, 14), 6.0);
         assert_eq!(high_skim_value(&w, &skim, 10), 0.0);
         assert_eq!(high_skim_value(&w, &ClearResult { lines: 1, ..Default::default() }, 14), 0.0, "B2B を切らない消し方には付けない");
+    }
+
+    #[test]
+    fn 高い時は打てるテトリスの先延ばしを減点する() {
+        // 【2026-12-16・実機 debug_log_20261216_181336 の5局目 3388手目の後】
+        let ready = Board::from_rows(&[
+            "####......", "######.##.", "######.###", "######.###", "######.###", "######.###", "######.###", ".#########", "####.#####",
+        ]);
+        let none = ClearResult::default();
+        let w = Weights { tetris_wait: -3.0, ..Weights::default() };
+        assert_eq!(tetris_wait_value(&w, &ready, true, Piece::O, &none, 9), -3.0, "I を HOLD したまま別のミノを置いた");
+        assert_eq!(tetris_wait_value(&w, &ready, true, Piece::I, &none, 9), -6.0, "I をほかの所に置いた");
+        assert_eq!(tetris_wait_value(&w, &ready, false, Piece::O, &none, 9), 0.0, "I が無い");
+        assert_eq!(tetris_wait_value(&w, &ready, true, Piece::O, &none, 7), 0.0, "低い");
+        assert_eq!(tetris_wait_value(&w, &ready, true, Piece::I, &ClearResult { lines: 4, ..none }, 9), 0.0, "テトリスを打った");
+        let tsd = ClearResult { lines: 2, spin: Spin::Full, ..none };
+        assert_eq!(tetris_wait_value(&w, &ready, true, Piece::T, &tsd, 9), 0.0, "TSD は先に撃ってよい");
+        assert_eq!(tetris_wait_value(&w, &Board::default(), true, Piece::O, &none, 9), 0.0, "テトリスの形でない");
+        assert_eq!(tetris_wait_value(&Weights::default(), &ready, true, Piece::I, &none, 9), 0.0, "既定では効かない");
     }
 
     fn rules() -> Rules {
