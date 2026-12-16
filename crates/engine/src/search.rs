@@ -329,6 +329,7 @@ pub fn search(
             }
         }),
         opponent_spawn_danger: root.opponent.map(|o| crate::shape::spawn_danger(&o.board) + o.incoming),
+        opponent_pc: weights.pc_guard != 0.0 && root.opponent.is_some_and(|o| crate::shape::pc_threat(&o.board)),
         opponent_threat: root.opponent.map_or(0, |o| opponent_threat(rules, &o.board, o.gauge, o.back_to_back)),
         opponent_ren: root.opponent.map_or(0, |o| ren_potential(rules, &o.board, 0) + o.gauge),
         opponent_rows: root.opponent.map_or(0, |o| crate::shape::ren_rows(&o.board)),

@@ -207,6 +207,15 @@ pub struct Weights {
     /// `ren_cut_calm` で「追撃が来そう」とみなす、相手が次に撃てる攻撃の見積もり(`opponent_threat`)の行数(0 なら 4)
     #[serde(default)]
     pub ren_cut_threat: u32,
+    /// 相手がパフェを打ってきそうな時(`shape::pc_threat`)の、自分の高さ(予告の分を含む)が `pc_guard_height` を超えた1段あたり。
+    /// 【2026-12-16】実機(debug_log_20261216_214352)の負けは2局とも、高さ10〜11段の時に相手のパフェの10行が来たのが決め手だった。
+    /// 攻撃は打たれてから約1秒で届くので、打たれる前に下げておく
+    #[serde(default)]
+    pub pc_guard: f32,
+    /// `pc_guard` で保つ高さ(0 なら 9。10行を受けても19段で残る)。相手がパフェを狙えた200場面×4の1人打ちでは、−4・7段で、5手後に
+    /// 10行が来た時の負けが 6.9→4.4%(−2.5±0.8)、来なかった時の火力は変わらなかった(+0.08±0.14)
+    #[serde(default)]
+    pub pc_guard_height: u32,
     /// 見えているツモの途中で切れる REN(2回以上続く消去)の、弱い消去(Tスピンでもパフェでもない1〜3列消し)1回あたり。
     /// REN が切れた手でまとめて付けるので、見えているツモを全部使って続く REN には付かない。
     /// 1人打ちの比較(短い REN を始めた161場面×3)では −2・14段で短い REN が約1割減り、毎秒の火力が約1%増えた。−4 以上は火力が落ちた。
@@ -483,6 +492,8 @@ pub struct BattleContext {
     pub opponent_danger: Option<u32>,
     /// 相手の出現位置の列(中央4列)の高さ + 相手への予告の行数(`shape::spawn_height`。2026-11-09)
     pub opponent_spawn_danger: Option<u32>,
+    /// 相手が近いうちにパフェを打ってきそうか(`shape::pc_threat`。`pc_guard` を使う時だけ調べる)
+    pub opponent_pc: bool,
     /// 相手が次に撃てる攻撃の見積もり(行数)
     pub opponent_threat: u32,
     /// 相手が貯めた C4W を撃った時の火力の見積もり(行数)
@@ -592,6 +603,8 @@ impl Default for Weights {
             dodge_min_height: 0,
             dodge_needs_no_well: false,
             ren_cut_threat: 0,
+            pc_guard: 0.0,
+            pc_guard_height: 0,
             ren_short: 0.0,
             ren_short_height: 0,
             c4w_tst: 0.0,
@@ -1196,6 +1209,10 @@ pub fn battle_value(w: &Weights, ctx: &BattleContext, outgoing: u32, chunk: u32,
         let threat_top = our_top + ctx.opponent_threat;
         if threat_top > 20 {
             v += w.threat_overflow * (threat_top - 20) as f32;
+        }
+        if ctx.opponent_pc {
+            let keep = if w.pc_guard_height == 0 { 9 } else { w.pc_guard_height };
+            v += w.pc_guard * our_top.saturating_sub(keep) as f32;
         }
         let ren_top = our_top + ctx.opponent_ren;
         if ren_top > 20 {
@@ -1931,5 +1948,15 @@ tsd_stock = 1.0
             }
         }
         assert!(count > 0);
+    }
+
+    #[test]
+    fn パフェを狙える相手の時だけ高さを減点する() {
+        let w = Weights { pc_guard: -4.0, pc_guard_height: 7, ..Weights::default() };
+        let safe = BattleContext { opponent_danger: Some(4), ..Default::default() };
+        let pc = BattleContext { opponent_danger: Some(4), opponent_pc: true, ..Default::default() };
+        let v = |ctx: &BattleContext, top| battle_value(&w, ctx, 0, 0, top, 0);
+        assert_eq!(v(&pc, 10) - v(&safe, 10), -12.0);
+        assert_eq!(v(&pc, 7), v(&safe, 7), "保つ高さまでは減点しない");
     }
 }

@@ -5,6 +5,8 @@
 //! 場面: 名前 自分の盤面 相手の盤面 HOLD ミノ6個 …(1行1場面)。設定: 高さ:段数:深い1段の点:B2Bを切る時の点(0 で元のまま)。
 //! または w高さ:点 で、打てるテトリスの先延ばしの減点(tetris_wait_height・tetris_wait)だけを変える
 //! または r点:高さ:点で、途中で切れる REN の減点(ren_short・ren_short_height)と C4W 中の TST の溝の減点(c4w_tst)だけを変える
+//! または p点:高さ で、相手のパフェへの警戒(pc_guard・pc_guard_height)だけを変える
+//! 環境変数 DEEP_PC=手:行数 なら、その手で相手がパフェを打ち(行数 0 なら空振り)、その後の相手の盤面は空になる
 //! 先頭に f を付けた設定(f0 など)は、飛んでいる途中のおじゃま(DEEP_FLIGHT 手。既定 0)を見せる。付けなければ届くまで見せない
 //! 環境変数 DEEP_GARBAGE=間隔:行数(既定 7:4)・DEEP_HANDS=手数(既定 30)・DEEP_FIRST=1 なら場面ごとの1手目だけ出す
 
@@ -38,6 +40,10 @@ fn run(line: &str, w: &Weights, rules: &Rules, seed: u64, hands: usize, garbage:
     let mut root = Root { state, hold: v[3].chars().next().and_then(Piece::from_char), ..Root::default() };
     root.queue = v[4].chars().filter_map(Piece::from_char).collect();
     root.opponent = Some(Opponent { board: opp, incoming: 0, gauge: 0, back_to_back: false });
+    let pc = std::env::var("DEEP_PC").ok().map(|s| {
+        let (a, b) = s.split_once(':').unwrap();
+        (a.parse::<usize>().unwrap(), b.parse::<u32>().unwrap())
+    });
     let mut bag: Vec<Piece> = Vec::new();
     let mut out: Out = (true, 0, 0, 0, 0, 0, 0, 0, 0);
     let mut chain = 0;
@@ -47,6 +53,14 @@ fn run(line: &str, w: &Weights, rules: &Rules, seed: u64, hands: usize, garbage:
     for n in 0..hands {
         if n % garbage.0 == garbage.0 - 2 {
             flying.push((garbage.1, flight));
+        }
+        if let Some((at, lines)) = pc {
+            if n == at {
+                if lines > 0 {
+                    flying.push((lines, flight));
+                }
+                root.opponent = Some(Opponent { board: Board::new(), incoming: 0, gauge: 0, back_to_back: false });
+            }
         }
         pending += flying.iter().filter(|f| f.1 == 0).map(|f| f.0).sum::<u32>();
         flying.retain(|f| f.1 > 0);
@@ -126,6 +140,10 @@ fn main() {
             if let Some(rest) = s.strip_prefix('w') {
                 let (h, p) = rest.split_once(':').unwrap();
                 return Weights { tetris_wait_height: h.parse().unwrap(), tetris_wait: p.parse().unwrap(), ..base.clone() };
+            }
+            if let Some(rest) = s.strip_prefix('p') {
+                let (p, h) = rest.split_once(':').unwrap();
+                return Weights { pc_guard: p.parse().unwrap(), pc_guard_height: h.parse().unwrap(), ..base.clone() };
             }
             if let Some(rest) = s.strip_prefix('r') {
                 let v: Vec<f32> = rest.split(':').map(|x| x.parse().unwrap()).collect();

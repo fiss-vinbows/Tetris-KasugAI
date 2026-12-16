@@ -712,6 +712,18 @@ pub fn pc_possible(board: &Board) -> bool {
     (h.max(1)..=4).any(|rows| (rows * 10).checked_sub(cells).is_some_and(|rest| rest % 4 == 0))
 }
 
+/// 相手が近いうちにパフェを打ってきそうな盤面か(`Weights::pc_guard`)。
+///
+/// 【2026-12-16・ユーザー「お互いに盤面のマスが偶数か奇数かで警戒するかを決めた方がいいかもしれません」】`pc_possible` と同じく、
+/// 4段以内でそろえる行の数 × 10 − 埋まりマスが4の倍数になる盤面。穴は問わない(上の行を消して開けてから取ることがある)。
+/// 実機5回の Cold Clear 2 の 22,440手で、4段以下でもマスが奇数なら7手以内のパフェは0回、この条件はパフェ33回の2手前の94%・
+/// 4手前の73%で成り立ち、ふだんの手で成り立つのは8%だった
+pub fn pc_threat(board: &Board) -> bool {
+    let cells: u32 = board.cols.iter().map(|c| c.count_ones()).sum();
+    let h = board.max_height();
+    cells > 0 && (h..=4).any(|rows| (rows * 10).checked_sub(cells).is_some_and(|rest| rest % 4 == 0))
+}
+
 /// 出現位置の列(中央4列: 3〜6列目)の一番高い高さ。ここが20段に届くとミノが出られず負ける(2026-11-09)。
 pub fn spawn_height(board: &Board) -> u32 {
     (3..=6).map(|x| board.column_height(x)).max().unwrap_or(0)
@@ -1096,6 +1108,11 @@ mod tests {
     fn パフェの見込み() {
         // 埋まりマスが奇数(9)ならどの高さでも取れない
         assert!(!pc_possible(&Board::from_rows(&["#########."])), "9マスは奇数");
+        // 相手のパフェへの警戒は、マスが偶数なら穴があっても付け、奇数・5段以上・空なら付けない
+        assert!(!pc_threat(&Board::from_rows(&["#########."])) && !pc_threat(&Board::new()));
+        assert!(pc_threat(&Board::from_rows(&["######....", "######...."])));
+        assert!(pc_threat(&Board::from_rows(&["#####.....", ".#####....", "######...."])), "18マスに穴が1つ");
+        assert!(!pc_threat(&Board::from_rows(&["#.........", "#.........", "#.........", "#.........", "#########.", "#........."])));
         // 2段で10マス埋まっている(残り10マス)のは4の倍数にならないが、4段まで積めば30マスで取れる
         assert!(pc_possible(&Board::from_rows(&["#####.....", "#####....."])));
         // 1段に8マス(残り2)は1段では取れないが、2段なら残り12 = ミノ3つで取れる
