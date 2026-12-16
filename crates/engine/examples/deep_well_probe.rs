@@ -4,6 +4,7 @@
 //! 使い方: deep_well_probe <場面のファイル> <重みの TOML> <設定,設定..> [場面ごとの回数] [並列の数]
 //! 場面: 名前 自分の盤面 相手の盤面 HOLD ミノ6個 …(1行1場面)。設定: 高さ:段数:深い1段の点:B2Bを切る時の点(0 で元のまま)。
 //! または w高さ:点 で、打てるテトリスの先延ばしの減点(tetris_wait_height・tetris_wait)だけを変える
+//! 先頭に f を付けた設定(f0 など)は、飛んでいる途中のおじゃま(DEEP_FLIGHT 手。既定 0)を見せる。付けなければ届くまで見せない
 //! 環境変数 DEEP_GARBAGE=間隔:行数(既定 7:4)・DEEP_HANDS=手数(既定 30)・DEEP_FIRST=1 なら場面ごとの1手目だけ出す
 
 use std::sync::{atomic::{AtomicUsize, Ordering}, Mutex};
@@ -24,7 +25,8 @@ impl Rng {
 /// 1回の結果: 生き残ったか・送った行数(相殺を含む)・テトリスの数・最後の高さ・B2B を切った数
 type Out = (bool, u32, u32, u32, u32);
 
-fn run(line: &str, w: &Weights, rules: &Rules, seed: u64, hands: usize, garbage: (usize, u32), first: bool) -> Out {
+#[allow(clippy::too_many_arguments)]
+fn run(line: &str, w: &Weights, rules: &Rules, seed: u64, hands: usize, garbage: (usize, u32), first: bool, flight: u32, seen: bool) -> Out {
     let v: Vec<&str> = line.split_whitespace().collect();
     let board = |s: &str| Board::from_rows(&s.split('/').collect::<Vec<_>>());
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
@@ -37,11 +39,18 @@ fn run(line: &str, w: &Weights, rules: &Rules, seed: u64, hands: usize, garbage:
     let mut bag: Vec<Piece> = Vec::new();
     let mut out: Out = (true, 0, 0, 0, 0);
     let mut pending = 0u32;
+    // 飛んでいる途中のおじゃま (行数, 届くまでの手数)
+    let mut flying: Vec<(u32, u32)> = Vec::new();
     for n in 0..hands {
         if n % garbage.0 == garbage.0 - 2 {
-            pending += garbage.1;
+            flying.push((garbage.1, flight));
         }
+        pending += flying.iter().filter(|f| f.1 == 0).map(|f| f.0).sum::<u32>();
+        flying.retain(|f| f.1 > 0);
         root.incoming = if pending > 0 { vec![IncomingGarbage { lines: pending, delay: 0 }] } else { Vec::new() };
+        if seen {
+            root.incoming.extend(flying.iter().map(|&(lines, delay)| IncomingGarbage { lines, delay }));
+        }
         let options = SearchOptions { width: 128, max_depth: 6, speculate: false };
         let found = search(&root, &options, w, rules, &|| false);
         let Some(c) = found.as_ref().and_then(|r| r.candidates.first()) else {
@@ -60,7 +69,16 @@ fn run(line: &str, w: &Weights, rules: &Rules, seed: u64, hands: usize, garbage:
         out.2 += (r.lines == 4) as u32;
         out.4 += r.back_to_back_broken as u32;
         root.play(&c.mv.placement, rules);
+        // 届いている予告、飛んでいる途中の順に相殺する
+        let mut left = r.attack.saturating_sub(pending);
         pending = pending.saturating_sub(r.attack);
+        for f in &mut flying {
+            let used = left.min(f.0);
+            f.0 -= used;
+            left -= used;
+            f.1 -= 1;
+        }
+        flying.retain(|f| f.0 > 0);
         // 攻撃の無い手では、残りの予告が全部せり上がる(穴は1列)
         if pending > 0 && r.attack == 0 {
             let hole = rng.next(10);
@@ -92,6 +110,7 @@ fn main() {
     let weights: Vec<Weights> = specs
         .iter()
         .map(|s| {
+            let s = s.strip_prefix('f').unwrap_or(s);
             if let Some(rest) = s.strip_prefix('w') {
                 let (h, p) = rest.split_once(':').unwrap();
                 return Weights { tetris_wait_height: h.parse().unwrap(), tetris_wait: p.parse().unwrap(), ..base.clone() };
@@ -110,12 +129,13 @@ fn main() {
     let g = std::env::var("DEEP_GARBAGE").unwrap_or("7:4".into());
     let (a, b) = g.split_once(':').unwrap();
     let garbage = (a.parse().unwrap(), b.parse().unwrap());
+    let flight: u32 = std::env::var("DEEP_FLIGHT").map_or(0, |s| s.parse().unwrap());
     let rules = Rules::ppt2();
     if std::env::var("DEEP_FIRST").is_ok() {
         for line in &scenes {
             println!("{line}");
             for w in &weights {
-                run(line, w, &rules, 2, 1, garbage, true);
+                run(line, w, &rules, 2, 1, garbage, true, 0, false);
             }
         }
         return;
@@ -130,7 +150,7 @@ fn main() {
                     break;
                 }
                 let row: Vec<Out> =
-                    weights.iter().map(|w| run(&scenes[i / times as usize], w, &rules, i as u64 + 11, hands, garbage, false)).collect();
+                    weights.iter().zip(&specs).map(|(w, s)| run(&scenes[i / times as usize], w, &rules, i as u64 + 11, hands, garbage, false, flight, s.starts_with('f'))).collect();
                 all.lock().unwrap().push(row);
             });
         }

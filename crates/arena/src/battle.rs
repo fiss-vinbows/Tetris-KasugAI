@@ -3,7 +3,7 @@
 //! おじゃまの流れ(ぷよテト2。細かい値は config/rules/ppt2.toml の [garbage]):
 //! 1. ラインを消すと攻撃が生まれる。まず自分への予告を古いものから打ち消す(相殺)
 //! 2. 残った攻撃は攻撃ゲージにためる。REN が途切れた(ラインを消さない手を置いた)時点で相手へ送る
-//! 3. 送られた攻撃は相手の予告に入り、`delay_pieces` 手待ってから、相手がラインを消さない手を
+//! 3. 送られた攻撃は相手の予告に入り、時間ありの対局は固定から `delay_ms`(ms)、時間なしは `delay_pieces` 手待ってから、相手がラインを消さない手を
 //!    置いたときにせり上がる(1手あたり `max_rise_per_piece` 行まで)
 //!
 //! 置く手は bot の提案をそのまま信じず、こちらの手の生成で届くか確かめる(届かなければ反則負け)。
@@ -48,8 +48,10 @@ impl PieceSequence {
 pub struct Incoming {
     pub lines: u32,
     pub hole: usize,
-    /// あと何手でせり上がれるようになるか。
+    /// あと何手でせり上がれるようになるか。`arrive_ms` がある時は、bot に伝えるための見込み(`Player::set_clock`)
     pub delay: u32,
+    /// 時間ありの対局で、せり上がれるようになる時刻(ms)。無ければ `delay` の手数で数える
+    pub arrive_ms: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,7 +150,12 @@ pub struct Outcome {
     pub blocked: bool,
     /// この手にかかる実機の時間(ms)の目安(`GameConfig::timed` で使う)
     pub move_ms: u32,
+    /// そのうち固定まで(消去の演出を除く)の時間。攻撃は固定した時に出る
+    pub lock_ms: u32,
 }
+
+/// 届くまでの時間を手数の見込みに直す時の、消さない手1手の時間(ms)。全自動が実機で伝える時の値と同じ(2026-12-16)
+const FLIGHT_MOVE_MS: u32 = 250;
 
 pub struct Player {
     pub state: PlayerState,
@@ -166,6 +173,8 @@ pub struct Player {
     /// 実機の「壁に止められる」を再現する: 出現位置よりこの行数だけ低い位置から届かない手は、届く範囲の一番近い列に落ちる。
     /// 0 なら再現しない(2026-11-07)
     pub block_margin: u32,
+    /// 今の手を決めた時刻(ms)と、手の時間の割合(%)。時間ありの対局で `set_clock` が入れる
+    clock: (u32, u32),
 }
 
 impl Player {
@@ -182,6 +191,7 @@ impl Player {
             stats: Stats::default(),
             loss: None,
             block_margin: 0,
+            clock: (0, 100),
         };
         p.refill(sequence);
         p
@@ -226,7 +236,27 @@ impl Player {
             return;
         }
         let hole = self.hole_rng.gen_range(0..WIDTH);
-        self.incoming.push_back(Incoming { lines, hole, delay: rules.garbage.delay_pieces });
+        self.incoming.push_back(Incoming { lines, hole, delay: rules.garbage.delay_pieces, arrive_ms: None });
+    }
+
+    /// 時間ありの対局で、相手が時刻 `sent_ms` に固定した手の攻撃を予告に加える。
+    pub fn receive_at(&mut self, lines: u32, rules: &Rules, sent_ms: u32) {
+        self.receive(lines, rules);
+        if lines > 0 && rules.garbage.delay_ms > 0 {
+            self.incoming.back_mut().unwrap().arrive_ms = Some(sent_ms + rules.garbage.delay_ms);
+        }
+    }
+
+    /// 時間ありの対局で、次に置く手を決める時刻を伝え、飛んでいる攻撃が何手後の固定でせり上がるかの見込みを付け直す。
+    pub fn set_clock(&mut self, now_ms: u32, time_pct: u32) {
+        self.clock = (now_ms, time_pct);
+        let one = (FLIGHT_MOVE_MS * time_pct / 100).max(1);
+        for g in self.incoming.iter_mut() {
+            if let Some(arrive) = g.arrive_ms {
+                // 次に置く手の固定は約1手分先。それまでに届くなら 0
+                g.delay = arrive.saturating_sub(now_ms + one).div_ceil(one);
+            }
+        }
     }
 
     /// bot が提案した手を置く。負けたら `self.loss` を設定して Err を返す。
@@ -366,8 +396,16 @@ impl Player {
         // (移動・回転 + ハードドロップ)と、それ以外(出現待ち・思考)130ms。ハードドロップだけの手は約4キーで 268ms。
         // 消すと演出で +600ms。ソフトドロップはフレーム数で離す(落ち始め4 + 1段2 + 余裕4 フレーム)ので +100ms と1段 33ms
         // (以前は ハードドロップの手 370ms・消去 +650ms・ソフトドロップ +300ms と1段 25ms: debug_log_20261107_150112)
-        let move_ms = move_ms_without_clear(&mv, rules) + if result.lines > 0 { 600 } else { 0 };
-        let mut outcome = Outcome { used_hold, revealed, blocked, move_ms, ..Default::default() };
+        let lock_ms = move_ms_without_clear(&mv, rules);
+        let move_ms = lock_ms + if result.lines > 0 { 600 } else { 0 };
+        let mut outcome = Outcome { used_hold, revealed, blocked, move_ms, lock_ms, ..Default::default() };
+        // この手の固定までに届いた攻撃は、今せり上がれる
+        let locked_at = self.clock.0 + lock_ms * self.clock.1 / 100;
+        for g in self.incoming.iter_mut() {
+            if let Some(arrive) = g.arrive_ms {
+                g.delay = (arrive > locked_at) as u32;
+            }
+        }
         if result.lines > 0 {
             let mut attack = result.attack;
             if rules.garbage.cancel_incoming_first {
@@ -590,15 +628,42 @@ mod tests {
     #[test]
     fn 予告は時間差のあとラインを消さない手でせり上がる() {
         let rules = rules();
-        assert_eq!(rules.garbage.delay_pieces, 1);
-        let (mut p, mut seq) = player(Board::new(), &[Piece::O, Piece::O, Piece::O]);
+        assert_eq!(rules.garbage.delay_pieces, 3);
+        let (mut p, mut seq) = player(Board::new(), &[Piece::O; 4]);
         p.receive(2, &rules);
-        let r = p.place(&at(Piece::O, Rotation::North, 0, 0), &rules, &mut seq).unwrap();
-        assert!(!r.garbage_rose, "1手目はまだ待つ");
+        for x in [0, 4, 6] {
+            let r = p.place(&at(Piece::O, Rotation::North, x, 0), &rules, &mut seq).unwrap();
+            assert!(!r.garbage_rose, "3手目まではまだ待つ");
+        }
         let r = p.place(&at(Piece::O, Rotation::North, 2, 0), &rules, &mut seq).unwrap();
         assert!(r.garbage_rose);
         assert_eq!(p.stats.received, 2);
         assert_eq!(p.state.board.max_height(), 4, "おじゃま2行 + O の2段");
+    }
+
+    #[test]
+    fn 時間ありの攻撃は約1秒後の固定でせり上がる() {
+        let rules = rules();
+        assert_eq!(rules.garbage.delay_ms, 900);
+        let (mut p, mut seq) = player(Board::new(), &[Piece::O; 6]);
+        p.receive_at(2, &rules, 1000);
+        // 1手 約250ms: 時刻 1000・1250・1500 に決めた手の固定(約250ms 後)はまだ届く前、1800 に決めた手で届く
+        for (now, x, delay, rose) in [(1000, 0, 3, false), (1250, 2, 2, false), (1500, 4, 1, false), (1800, 6, 0, true)] {
+            p.set_clock(now, 100);
+            assert_eq!(p.incoming[0].delay, delay, "時刻 {now} に bot へ伝える手数");
+            let r = p.place(&at(Piece::O, Rotation::North, x, 0), &rules, &mut seq).unwrap();
+            assert_eq!(r.garbage_rose, rose, "時刻 {now}");
+        }
+    }
+
+    #[test]
+    fn 飛んでいる途中の攻撃も相殺する() {
+        let board = Board::from_rows(&[".#........", "#########.", "#########.", "#########.", "#########."]);
+        let (mut p, mut seq) = player(board, &[Piece::I, Piece::O]);
+        p.receive_at(3, &rules(), 1000);
+        p.set_clock(1000, 100);
+        let r = p.place(&at(Piece::I, Rotation::East, 9, 2), &rules(), &mut seq).unwrap();
+        assert_eq!((p.stats.cancelled, r.send, r.garbage_rose), (3, 1, false));
     }
 
     #[test]

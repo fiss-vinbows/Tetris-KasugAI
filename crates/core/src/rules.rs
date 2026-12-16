@@ -49,6 +49,9 @@ pub struct GarbageRules {
     pub hole_changes_within_attack: bool,
     /// 攻撃が届いてからせり上がれるようになるまでの、受け手のミノ数
     pub delay_pieces: u32,
+    /// 時間ありの対局で、攻撃した手の固定から、せり上がれるようになるまでの時間(ms)。0 なら時間ありでも `delay_pieces` を使う
+    #[serde(default)]
+    pub delay_ms: u32,
     /// REN 中の攻撃をゲージにため、ラインを消さない手を置いたときにまとめて送るか
     pub send_after_ren_ends: bool,
     /// 攻撃を自分への予告の打ち消し(相殺)に先に使うか

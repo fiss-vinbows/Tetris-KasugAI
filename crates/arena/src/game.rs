@@ -127,6 +127,10 @@ pub fn play_game_observed(
             if !active[i] {
                 continue;
             }
+            if config.timed {
+                // 飛んでいる攻撃があと何手で届くかを、今の時刻から見積もって bot に伝える(2026-12-16)
+                players[i].set_clock(clock[i], config.time_pct[i]);
+            }
             if pending[i].is_some() {
                 // 落としている途中: 局面はそのまま、予告と相手の様子だけを伝え直す
                 let incoming: Vec<_> = players[i].incoming.iter().copied().collect();
@@ -165,6 +169,7 @@ pub fn play_game_observed(
         }
 
         let mut sends = [0, 0];
+        let mut sent_at = [0; 2];
         for i in 0..2 {
             if !active[i] {
                 continue;
@@ -213,6 +218,10 @@ pub fn play_game_observed(
             }
             players[i].stats.template_alive.push(alive.is_some());
             let before = (players[i].state.board.max_height(), players[i].incoming_lines(), players[i].stats.received);
+            let started_at = switched_at.unwrap_or(decided_at);
+            if config.timed {
+                players[i].set_clock(started_at, config.time_pct[i]);
+            }
             let placed = players[i].place(&placement, rules, &mut sequences[i]);
             observe(i, &players[i]);
             if let Ok(outcome) = placed {
@@ -239,6 +248,7 @@ pub fn play_game_observed(
                     );
                 }
                 sends[i] = outcome.send;
+                sent_at[i] = started_at + outcome.lock_ms * config.time_pct[i] / 100;
                 // 【調べもの用・2026-11-10】環境変数 ARENA_IRS=A|B|AB: 出現待ちの間に最初の回転を押しておく(先行入力)とみなし、
                 // 回転して置く手は1キー(33ms)短くする
                 let irs = std::env::var("ARENA_IRS").is_ok_and(|v| v.contains(["A", "B"][i]));
@@ -248,7 +258,7 @@ pub fn play_game_observed(
                     outcome.move_ms
                 };
                 // 途中で HOLD したら、その時から新しいミノを出して置き直す。そうでなければ手を決めた時から数える
-                clock[i] = switched_at.unwrap_or(decided_at) + ms * config.time_pct[i] / 100;
+                clock[i] = started_at + ms * config.time_pct[i] / 100;
                 needs_start[i] = outcome.garbage_rose || outcome.blocked;
                 let q = &players[i].queue;
                 let new_pieces = q.iter().skip(q.len() - outcome.revealed).copied().collect();
@@ -256,7 +266,11 @@ pub fn play_game_observed(
             }
         }
         for i in 0..2 {
-            players[1 - i].receive(sends[i], rules);
+            if config.timed {
+                players[1 - i].receive_at(sends[i], rules, sent_at[i]);
+            } else {
+                players[1 - i].receive(sends[i], rules);
+            }
         }
         if players.iter().any(|p| p.loss.is_some()) {
             break;
@@ -291,4 +305,90 @@ pub fn play_game_observed(
     }
     let [p0, p1] = players;
     Ok(GameResult { seed, winner, losses, stats: [p0.stats, p1.stats], adjudicated })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use tetrisai_core::{generate, PlayerState};
+
+    /// 先を読まず、穴と高さが一番小さくなる所へ置くだけの bot。伝えられた予告 (届く時刻, 何手後か) を覚える。
+    struct Greedy {
+        state: PlayerState,
+        queue: Vec<Piece>,
+        seen: Rc<RefCell<Vec<(u32, u32)>>>,
+    }
+
+    impl Agent for Greedy {
+        fn start(&mut self, player: &Player, _bag: &[Piece]) -> io::Result<()> {
+            self.state = player.state.clone();
+            self.queue = player.queue.iter().copied().collect();
+            Ok(())
+        }
+        fn play(&mut self, placement: &Placement, new_pieces: &[Piece]) -> io::Result<()> {
+            self.state.apply(placement, &Rules::ppt2());
+            self.queue.remove(0);
+            self.queue.extend(new_pieces);
+            Ok(())
+        }
+        fn update_battle(&mut self, view: &BattleView) -> io::Result<()> {
+            *self.seen.borrow_mut() = view.incoming.iter().map(|g| (g.arrive_ms.unwrap(), g.delay)).collect();
+            Ok(())
+        }
+        fn suggest(&mut self) -> io::Result<Option<Placement>> {
+            let rules = Rules::ppt2();
+            Ok(generate(&self.state.board, self.queue[0], rules.spawn())
+                .iter()
+                .filter(|m| m.soft_drop_sections == 0) // ソフトドロップの手は1秒を超えることがあり、見込みの手数とずれる
+                .min_by_key(|m| {
+                    let mut s = self.state.clone();
+                    s.apply(&m.placement, &rules);
+                    let b = &s.board;
+                    b.cols.iter().map(|c| (64 - c.leading_zeros()) as i32 * 6 - c.count_ones() as i32 * 5).sum::<i32>()
+                })
+                .map(|m| m.placement))
+        }
+        fn thinks_in_background(&self) -> bool {
+            false
+        }
+        fn name(&self) -> String {
+            "greedy".into()
+        }
+    }
+
+    #[test]
+    fn 時間ありの対局では攻撃が約1秒後に届く() {
+        let config = GameConfig {
+            rules: Rules::ppt2(),
+            think: Duration::ZERO,
+            max_pieces: 400,
+            adjudicate: false,
+            block_margin: 0,
+            timed: true,
+            time_pct: [100, 100],
+            midhold: [0, 0],
+        };
+        let (mut flying, mut rises) = (0, 0);
+        for seed in 1..=10 {
+            let seen = [Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new()))];
+            let bot = |i: usize| Greedy { state: PlayerState::default(), queue: Vec::new(), seen: Rc::clone(&seen[i]) };
+            let (mut a, mut b) = (bot(0), bot(1));
+            let mut received = [0, 0];
+            play_game_observed([&mut a, &mut b], seed, &config, &mut |i, p| {
+                let rose = p.stats.received > received[i];
+                received[i] = p.stats.received;
+                let seen = seen[i].borrow();
+                if rose {
+                    // せり上がったのは、次の固定までに届くと伝えた攻撃(1手の時間は見込みなので、1手のずれは許す)
+                    rises += 1;
+                    assert!(seen[0].1 <= 1, "{seen:?}");
+                }
+                flying += seen.iter().filter(|g| g.1 >= 2).count();
+            })
+            .unwrap();
+        }
+        assert!(rises > 0 && flying > 0, "せり上がり {rises}・飛んでいる途中に伝えた回数 {flying}");
+    }
 }
