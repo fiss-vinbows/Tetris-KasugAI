@@ -207,6 +207,17 @@ pub struct Weights {
     /// `ren_cut_calm` で「追撃が来そう」とみなす、相手が次に撃てる攻撃の見積もり(`opponent_threat`)の行数(0 なら 4)
     #[serde(default)]
     pub ren_cut_threat: u32,
+    /// 中盤の TST で、T を発火以外に使った手1つあたり(負の数。`tst_t_value`)。
+    /// 【2026-12-17・ユーザー「中盤のTSTは発火以外にTミノを使わないようにしたい。使わざるを得ない状況であるならばTST自体を避けて
+    /// ください」】実機5回の中盤 21,993手で TST の溝は60回でき、38回はできるまでの7手以内に T を発火以外に置いていた
+    /// (T 自身で溝を作ったのが12回)。撃てたのは33回
+    /// 溝ができる6手前の57場面×16の1人打ちでは、−4・`tst_t_roof` で T を使った溝が 0.144→0.077 個、溝がある時の無駄が 0.014→0、
+    /// 毎秒の火力は −0.008±0.010(中盤の300場面×4 では +0.001±0.005)。−8 では溝の前の場面の火力が落ちた(−0.054±0.012)
+    #[serde(default)]
+    pub tst_t_only: f32,
+    /// true なら、屋根まで置いた C-spin の骨組み(`shape::c_spin_roof`)も TST の溝と同じに扱う
+    #[serde(default)]
+    pub tst_t_roof: bool,
     /// 相手がパフェを打ってきそうな時(`shape::pc_threat`)の、自分の高さ(予告の分を含む)が `pc_guard_height` を超えた1段あたり。
     /// 【2026-12-16】実機(debug_log_20261216_214352)の負けは2局とも、高さ10〜11段の時に相手のパフェの10行が来たのが決め手だった。
     /// 攻撃は打たれてから約1秒で届くので、打たれる前に下げておく
@@ -603,6 +614,8 @@ impl Default for Weights {
             dodge_min_height: 0,
             dodge_needs_no_well: false,
             ren_cut_threat: 0,
+            tst_t_only: 0.0,
+            tst_t_roof: false,
             pc_guard: 0.0,
             pc_guard_height: 0,
             ren_short: 0.0,
@@ -1141,6 +1154,30 @@ pub fn ren_short_weak(w: &Weights, result: &ClearResult, pending: u32, top: u32)
         && !result.perfect_clear
         && pending == 0
         && (w.ren_short_height == 0 || top <= w.ren_short_height)
+}
+
+/// T を発火(2行以上の Tスピン・パフェ)に使わなかった手か(`Weights::tst_t_only`)。
+pub fn t_not_fired(piece: Piece, result: &ClearResult) -> bool {
+    piece == Piece::T && !result.perfect_clear && !(result.spin == Spin::Full && result.lines >= 2)
+}
+
+/// 中盤の TST で、T を発火以外に使った手の点(`Weights::tst_t_only`)。
+///
+/// - TST の溝がある時に、T を発火以外に置いた手
+/// - 溝を作った手のうち、T で作った・読みの中でそれまでに T を発火以外に使った(`spent`)・発火用の T が見えていない
+///   (`t_left` が false)もの。T を使わないと組めない時は、溝を作ること自体が損になる
+pub fn tst_t_value(w: &Weights, rules: &Rules, before: &Board, after: &Board, piece: Piece, result: &ClearResult, spent: bool, t_left: bool) -> f32 {
+    if w.tst_t_only == 0.0 || (piece == Piece::T && !t_not_fired(piece, result)) {
+        return 0.0;
+    }
+    let aims = |b: &Board| {
+        shape::tst_slots(b).len() + (w.tst_t_roof && shape::c_spin_roof(b, rules.spawn()).is_some()) as usize
+    };
+    let had = aims(before);
+    if piece == Piece::T && had > 0 {
+        return w.tst_t_only;
+    }
+    if (piece == Piece::T || spent || !t_left) && aims(after) > had { w.tst_t_only } else { 0.0 }
 }
 
 /// C4W の積み込み中に、中央4列へ TST の溝を作った手の点(`Weights::c4w_tst`)。
@@ -1958,5 +1995,27 @@ tsd_stock = 1.0
         let v = |ctx: &BattleContext, top| battle_value(&w, ctx, 0, 0, top, 0);
         assert_eq!(v(&pc, 10) - v(&safe, 10), -12.0);
         assert_eq!(v(&pc, 7), v(&safe, 7), "保つ高さまでは減点しない");
+    }
+
+    #[test]
+    fn 中盤のtstのtは発火だけに使う() {
+        let w = Weights { tst_t_only: -4.0, ..Weights::default() };
+        let rules = rules();
+        // 出っ張りが右の TST の溝
+        let slot = Board::from_rows(&["####.#####", "####..####", "####.#####"]);
+        assert_eq!(shape::tst_slots(&slot).len(), 1);
+        let plain = Board::from_rows(&["####.#####", "####...###", "####.#####"]);
+        assert!(shape::tst_slots(&plain).is_empty());
+        let none = ClearResult::default();
+        let tst = ClearResult { lines: 3, spin: Spin::Full, ..Default::default() };
+        let v = |b: &Board, a: &Board, p, r: &ClearResult, spent, left| tst_t_value(&w, &rules, b, a, p, r, spent, left);
+        assert_eq!(v(&slot, &slot, Piece::T, &none, false, true), -4.0, "溝がある時に T を別の所へ置く");
+        assert_eq!(v(&slot, &Board::new(), Piece::T, &tst, true, false), 0.0, "発火は減点しない");
+        assert_eq!(v(&slot, &slot, Piece::L, &none, true, false), 0.0, "T 以外を置くのは自由");
+        assert_eq!(v(&plain, &slot, Piece::T, &none, false, true), -4.0, "T で溝を作る");
+        assert_eq!(v(&plain, &slot, Piece::L, &none, false, true), 0.0, "T を残して溝を作る");
+        assert_eq!(v(&plain, &slot, Piece::L, &none, true, true), -4.0, "それまでに T を使って溝を作る");
+        assert_eq!(v(&plain, &slot, Piece::L, &none, false, false), -4.0, "発火用の T が見えていないのに溝を作る");
+        assert_eq!(v(&plain, &plain, Piece::T, &none, false, true), 0.0, "溝と関係の無い T は減点しない");
     }
 }

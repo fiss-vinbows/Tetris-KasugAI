@@ -6,6 +6,7 @@
 //! または w高さ:点 で、打てるテトリスの先延ばしの減点(tetris_wait_height・tetris_wait)だけを変える
 //! または r点:高さ:点で、途中で切れる REN の減点(ren_short・ren_short_height)と C4W 中の TST の溝の減点(c4w_tst)だけを変える
 //! または p点:高さ で、相手のパフェへの警戒(pc_guard・pc_guard_height)だけを変える
+//! または t点(最後に r を付ければ C-spin の骨組みも)で、TST の T を発火だけに使う減点(tst_t_only・tst_t_roof)だけを変える
 //! 環境変数 DEEP_PC=手:行数 なら、その手で相手がパフェを打ち(行数 0 なら空振り)、その後の相手の盤面は空になる
 //! 先頭に f を付けた設定(f0 など)は、飛んでいる途中のおじゃま(DEEP_FLIGHT 手。既定 0)を見せる。付けなければ届くまで見せない
 //! 環境変数 DEEP_GARBAGE=間隔:行数(既定 7:4)・DEEP_HANDS=手数(既定 30)・DEEP_FIRST=1 なら場面ごとの1手目だけ出す
@@ -27,7 +28,8 @@ impl Rng {
 
 /// 1回の結果: 生き残ったか・送った行数(相殺を含む)・テトリスの数・最後の高さ・B2B を切った数・
 /// 2〜6回で切れた REN の数・7回以上続いた REN の数・T スピン2列以上の数・かかった時間(ms。1手 250 + 消去の演出 600)
-type Out = (bool, u32, u32, u32, u32, u32, u32, u32, u32);
+/// できた TST の溝・そのうち直前の7手以内に T を発火以外に置いたもの・溝がある時に T を発火以外に置いた手・撃った TST
+type Out = (bool, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32);
 
 #[allow(clippy::too_many_arguments)]
 fn run(line: &str, w: &Weights, rules: &Rules, seed: u64, hands: usize, garbage: (usize, u32), first: bool, flight: u32, seen: bool) -> Out {
@@ -45,7 +47,8 @@ fn run(line: &str, w: &Weights, rules: &Rules, seed: u64, hands: usize, garbage:
         (a.parse::<usize>().unwrap(), b.parse::<u32>().unwrap())
     });
     let mut bag: Vec<Piece> = Vec::new();
-    let mut out: Out = (true, 0, 0, 0, 0, 0, 0, 0, 0);
+    let mut out: Out = (true, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    let mut last_t = usize::MAX;
     let mut chain = 0;
     let mut pending = 0u32;
     // 飛んでいる途中のおじゃま (行数, 届くまでの手数)
@@ -87,6 +90,18 @@ fn run(line: &str, w: &Weights, rules: &Rules, seed: u64, hands: usize, garbage:
         out.4 += r.back_to_back_broken as u32;
         out.7 += (r.lines >= 2 && r.spin == tetrisai_core::Spin::Full) as u32;
         out.8 += 250 + if r.lines > 0 { 600 } else { 0 };
+        let slots = |b: &Board| tetrisai_engine::shape::tst_slots(b).len();
+        let (had, now) = (slots(&root.state.board), slots(&st.board));
+        let fired = r.lines >= 2 && r.spin == tetrisai_core::Spin::Full;
+        if c.mv.placement.location.piece == Piece::T && !fired && !r.perfect_clear {
+            last_t = n;
+            out.11 += (had > 0) as u32;
+        }
+        out.12 += (fired && r.lines == 3) as u32;
+        if now > had && !fired {
+            out.9 += 1;
+            out.10 += (last_t != usize::MAX && n - last_t <= 6) as u32;
+        }
         if r.lines > 0 {
             chain += 1;
         } else {
@@ -140,6 +155,10 @@ fn main() {
             if let Some(rest) = s.strip_prefix('w') {
                 let (h, p) = rest.split_once(':').unwrap();
                 return Weights { tetris_wait_height: h.parse().unwrap(), tetris_wait: p.parse().unwrap(), ..base.clone() };
+            }
+            if let Some(rest) = s.strip_prefix('t') {
+                let p = rest.trim_end_matches('r');
+                return Weights { tst_t_only: p.parse().unwrap(), tst_t_roof: rest.ends_with('r'), ..base.clone() };
             }
             if let Some(rest) = s.strip_prefix('p') {
                 let (p, h) = rest.split_once(':').unwrap();
@@ -207,6 +226,10 @@ fn main() {
             stat(&|r| r[k].2 as f64).0, stat(&|r| r[k].4 as f64).0, stat(&|r| r[k].3 as f64).0,
             stat(&|r| r[k].5 as f64).0, stat(&|r| r[k].6 as f64).0, stat(&|r| r[k].7 as f64).0,
             stat(&|r| rate(&r[k])).0, dr.0, dr.1
+        );
+        println!(
+            "             TST の溝 {:.3} うち T を使った {:.3} 溝がある時の T の無駄 {:.3} 撃った TST {:.3}",
+            stat(&|r| r[k].9 as f64).0, stat(&|r| r[k].10 as f64).0, stat(&|r| r[k].11 as f64).0, stat(&|r| r[k].12 as f64).0
         );
     }
 }

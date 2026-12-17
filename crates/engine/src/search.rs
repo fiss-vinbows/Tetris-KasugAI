@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use crate::opening::Opening;
 use crate::strategy::Strategy;
 use crate::eval::{
-    battle_value, c4w_danger_fire_value, c4w_donate_fire_value, c4w_early_fire_value, c4w_fill_value, c4w_tst_value, counter_fire_value, evaluate, high_skim_value, low_clear_value, opponent_threat, ren_potential, reward, rival_fire_value, ren_cut_value, ren_pressure, ren_short_weak, t_notch_fill_value, tetris_wait_value, tsd_fire_value, BattleContext, EvalContext, Garbage, Weights,
+    battle_value, c4w_danger_fire_value, c4w_donate_fire_value, c4w_early_fire_value, c4w_fill_value, c4w_tst_value, counter_fire_value, evaluate, high_skim_value, low_clear_value, opponent_threat, ren_potential, reward, rival_fire_value, ren_cut_value, ren_pressure, ren_short_weak, t_not_fired, t_notch_fill_value, tetris_wait_value, tst_t_value, tsd_fire_value, BattleContext, EvalContext, Garbage, Weights,
 };
 use tetrisai_core::{generate_into, Board, ClearResult, Move, Piece, Placement, PlayerState, Rules, Spawn};
 
@@ -181,7 +181,7 @@ pub struct SearchResult {
 const LOCK_OUT_Y: i8 = 20;
 
 /// 同じ局面をまとめるための鍵(盤面・HOLD・次のミノの位置・B2B・REN・予告の片付いた量・せり上がった量・届く攻撃)。
-type NodeKey = (Board, Option<Piece>, usize, bool, u32, u32, u32, u32, u32, u8, u8);
+type NodeKey = (Board, Option<Piece>, usize, bool, u32, u32, u32, u32, u32, u8, u8, bool);
 
 struct Node {
     state: PlayerState,
@@ -208,6 +208,8 @@ struct Node {
     chunk: u32,
     /// 今の REN で、読みの中で打った弱い消去の数(`Weights::ren_short`)
     weak: u8,
+    /// この読みの中で、中盤に T を発火以外に使ったか(`Weights::tst_t_only` を使う時だけ数える)
+    t_spent: bool,
     /// 序盤のテンプレの図どおりに置き続けているか。0 なら外れた。1 以上なら 1 + これまでに撃った回数(テンプレを選んでからの合計)。
     /// 【2026-11-08・ユーザー】撃った回数が `TEMPLATE_CLEARS` に届くまで(TST→TSD)続ける。
     on_template: u8,
@@ -317,6 +319,7 @@ pub fn search(
         burst: if root.state.consecutive_clears > 0 { root.gauge } else { 0 },
         chunk: 0,
         weak: 0,
+        t_spent: false,
         on_template: if let Opening::Template(t) = &root.opening { 1 + t.clears as u8 } else { 0 },
     }]];
     let incoming_total: u32 = root.incoming.iter().map(|g| g.lines).sum();
@@ -507,6 +510,13 @@ pub fn search(
                         &result,
                         rules,
                     );
+                    // 中盤の TST の T は発火だけに使う(2026-12-17)。読みの中で T を発火以外に使ったかを覚えておく
+                    let mut t_spent = false;
+                    if weights.tst_t_only != 0.0 && !root.opening.is_active() {
+                        let piece = mv.placement.location.piece;
+                        r += tst_t_value(weights, rules, &parent.state.board, &state.board, piece, &result, parent.t_spent, t_known > 0);
+                        t_spent = parent.t_spent || t_not_fired(piece, &result);
+                    }
                     let pending = incoming_total - consumed;
                     let garbage = Garbage { extra_height: risen + pending, pending };
                     // 相殺した行数 = 消費した予告のうち、せり上がらなかった分(消した手でもせり上がる規則があるので分ける。2026-11-08)
@@ -547,6 +557,7 @@ pub fn search(
                         burst,
                         chunk,
                         weak,
+                        t_spent,
                         on_template,
                     };
                     let key = (
@@ -562,6 +573,7 @@ pub fn search(
                         if root.strategy == crate::strategy::Strategy::Rush { chunk } else { 0 },
                         on_template,
                         weak,
+                        t_spent,
                     );
                     match seen.get(&key) {
                         Some(&i) if children[i].score >= score => {}
@@ -661,6 +673,7 @@ pub fn search(
                             + reward(weights, rules, mv, &result) + high_skim_value(weights, &result, node.state.board.max_height() + node.risen)
                             + if root.no_c4w { 0.0 } else { ren_cut_value(weights, node.state.consecutive_clears, result.lines, &state.board, ren_pressure(weights, incoming_total - node.consumed, &battle)) }
                             + if root.no_c4w { 0.0 } else { c4w_fill_value(weights, &node.state.board, &state.board, result.lines) }
+                            + if root.opening.is_active() { 0.0 } else { tst_t_value(weights, rules, &node.state.board, &state.board, mv.placement.location.piece, &result, node.t_spent, true) }
                             + if root.opening.is_active() { 0.0 } else { t_notch_fill_value(weights, &node.state.board, &state.board, result.lines) }
                             + if root.opening.is_active() { 0.0 } else { tetris_wait_value(weights, &node.state.board, (piece == Piece::I || node.hold == Some(Piece::I)), mv.placement.location.piece, &result, node.state.board.max_height() + node.risen + incoming_total - node.consumed) }
                             + if root.no_c4w || root.opening.is_active() { 0.0 } else { c4w_early_fire_value(weights, &node.state.board, &state.board, result.lines, node.state.consecutive_clears, node.risen + incoming_total - node.consumed, battle.opponent_threat) }
