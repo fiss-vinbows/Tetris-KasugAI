@@ -202,6 +202,22 @@ pub struct Weights {
     /// (相手は届いたおじゃまをテトリスで掘って返せるので、窒息させにくい)
     #[serde(default)]
     pub dodge_needs_no_well: bool,
+    /// true なら、とどめ(`lethal`)を「1回の消去で届く攻撃(相手の REN の相殺の見込みを引く)が相手の残りの余裕以上」の時だけにする。
+    /// false なら、それまでに届いた攻撃の合計で見る(相殺に使った後の1行・2行消しや REN の合計でも、とどめと数える)。
+    /// ぷよテト2 は REN の攻撃も1回ごとに送るので、REN の合計ではなく1回の消去で見る。
+    /// 【2026-12-18・ユーザー「テトリスパフェで相手を窮地に追い込んだ時に、相手がなけなしのTSDを相殺で返したのが悪手。
+    /// あのTSDこそ相殺外しをするとき」】実機で相手17段・5行が2手後に届く時、合計で見ると TSD で相殺しても後の小さな消去3行で
+    /// とどめになる計算になり、受けてからまとめて撃つ手(相殺外し)が得にならなかった
+    /// 【2026-12-19】倒すまで打つ条件(合計3000手)・Cold Clear 2 相手・200局で、これだけ入れると出発点との差 −0.5±4.6点(下がらない)
+    #[serde(default)]
+    pub lethal_chunk: bool,
+    /// 相手を仕留められる TSD(1回で相手の残りの余裕以上を届ける)の溝と T を持っている局面の点。0 なら使わない。
+    /// 相殺外し(予告を受けてから撃つ)の途中の局面が、探索の幅が狭い時に候補から落ちないようにする。相殺外しが役に立たない相手
+    /// (`dodge_min_height`・`dodge_needs_no_well`)では付けない。
+    /// 【2026-12-18】実機 3909手目: 相手17段・5行が2手後に届く局面で、幅64では「受けてから TSD」が途中で落ち、幅256以上なら選んだ
+    /// 【2026-12-19】同じ条件の200局で、lethal 20 と合わせると lethal_ready 10 で −4.2±4.5点・20 で −12.0±4.7点。今は使わない
+    #[serde(default)]
+    pub lethal_ready: f32,
     #[serde(default)]
     pub ren_cut_calm: bool,
     /// `ren_cut_calm` で「追撃が来そう」とみなす、相手が次に撃てる攻撃の見積もり(`opponent_threat`)の行数(0 なら 4)
@@ -613,6 +629,8 @@ impl Default for Weights {
             c4w_seed_mid: 0.0,
             dodge_min_height: 0,
             dodge_needs_no_well: false,
+            lethal_chunk: false,
+            lethal_ready: 0.0,
             ren_cut_threat: 0,
             tst_t_only: 0.0,
             tst_t_roof: false,
@@ -1048,6 +1066,22 @@ pub fn tsd_chain(board: &Board) -> u32 {
     3
 }
 
+/// 相手を仕留められる TSD を構えている局面の点(`Weights::lethal_ready`)。`t_ready` は T を使える見込みがあるか。
+pub fn lethal_ready_value(w: &Weights, rules: &Rules, ctx: &BattleContext, board: &Board, back_to_back: bool, t_ready: bool) -> f32 {
+    if w.lethal_ready == 0.0 || !t_ready {
+        return 0.0;
+    }
+    let Some(danger) = ctx.opponent_danger else { return 0.0 };
+    if dodge_useless(w, danger, ctx.opponent_tetris_well) {
+        return 0.0;
+    }
+    let attack = rules.line_attack(2, Spin::Full) + if back_to_back { rules.attack.back_to_back_bonus } else { 0 };
+    if attack.saturating_sub(ctx.opponent_cancel) < 20u32.saturating_sub(danger) || shape::tsd_slots(board).is_empty() {
+        return 0.0;
+    }
+    w.lethal_ready
+}
+
 /// 相殺外し(予告を受けてから撃つ)が役に立たない相手か(`Weights::dodge_min_height`・`dodge_needs_no_well`)。
 /// `danger` は相手の危なさ(相手の高さ + 相手への予告)、`tetris_well` は相手にテトリス用の井戸があるか。
 pub fn dodge_useless(w: &Weights, danger: u32, tetris_well: bool) -> bool {
@@ -1206,8 +1240,9 @@ pub fn ren_potential(rules: &Rules, board: &Board, consecutive_clears: u32) -> u
 /// 対戦の駆け引きの評価。`outgoing` はこの局面までに相手に届く攻撃(相殺に使った分を除く)、
 /// `our_top` は自分の盤面の高さ(予告の分を上乗せしたもの)。
 /// `chunk` はこの局面までに1回にまとめて届く攻撃の最大(REN 中にためてまとめて送る分。自分への予告の相殺を除く)。
+/// `single` はこの局面までに1回の消去で届いた攻撃の最大(相殺を除く。`Weights::lethal_chunk` で使う)。
 /// `cancelled` はこの局面までに自分への予告を打ち消した攻撃の行数(迎え撃ちで使う)。
-pub fn battle_value(w: &Weights, ctx: &BattleContext, outgoing: u32, chunk: u32, our_top: u32, cancelled: u32) -> f32 {
+pub fn battle_value(w: &Weights, ctx: &BattleContext, outgoing: u32, chunk: u32, single: u32, our_top: u32, cancelled: u32) -> f32 {
     let mut v = w.attack_sent * outgoing as f32;
     if ctx.strategy == Strategy::Counter {
         v += w.counter_cancel * cancelled as f32 + w.counter_sent * outgoing as f32;
@@ -1240,7 +1275,8 @@ pub fn battle_value(w: &Weights, ctx: &BattleContext, outgoing: u32, chunk: u32,
             v += w.attack_sent_danger * cancelled as f32 * (ctx.own_danger as f32 / 20.0);
         }
         let margin = 20u32.saturating_sub(danger);
-        if outgoing > 0 && ctx.gauge + outgoing >= margin {
+        let hit = if w.lethal_chunk { single.saturating_sub(ctx.opponent_cancel) } else { ctx.gauge + outgoing };
+        if outgoing > 0 && hit >= margin {
             v += w.lethal;
         }
         let threat_top = our_top + ctx.opponent_threat;
@@ -1440,12 +1476,48 @@ mod tests {
         let w = Weights::default();
         // 相手は17段(余裕3段)。4行届けばとどめ、2行では足りない
         let ctx = BattleContext { opponent_danger: Some(17), ..Default::default() };
-        let lethal = battle_value(&w, &ctx, 4, 4, 5, 0);
-        let not = battle_value(&w, &ctx, 2, 2, 5, 0);
+        let lethal = battle_value(&w, &ctx, 4, 4, 4, 5, 0);
+        let not = battle_value(&w, &ctx, 2, 2, 2, 5, 0);
         assert!(lethal - not > w.lethal * 0.9, "{lethal} {not}");
         // 相手の情報が無ければ、届く攻撃の点(既定 0)だけ
         let none = BattleContext::default();
-        assert_eq!(battle_value(&w, &none, 4, 4, 5, 0), 0.0);
+        assert_eq!(battle_value(&w, &none, 4, 4, 4, 5, 0), 0.0);
+    }
+
+    #[test]
+    fn 仕留められるtsdを構えた局面の点() {
+        let w = Weights { lethal_ready: 7.0, ..Weights::default() };
+        let rules = Rules::ppt2();
+        let slot = Board::from_rows(&["####......", "###...####", "####.#####"]);
+        let flat = Board::from_rows(&["#######..#", "#########."]);
+        let high = BattleContext { opponent_danger: Some(17), ..Default::default() };
+        assert_eq!(lethal_ready_value(&w, &rules, &high, &slot, false, true), 7.0);
+        assert_eq!(lethal_ready_value(&w, &rules, &high, &flat, false, true), 0.0, "溝が無い");
+        assert_eq!(lethal_ready_value(&w, &rules, &high, &slot, false, false), 0.0, "T が無い");
+        // 相手が12段(余裕8段)なら TSD では届かない
+        let low = BattleContext { opponent_danger: Some(12), ..Default::default() };
+        assert_eq!(lethal_ready_value(&w, &rules, &low, &slot, true, true), 0.0);
+        // 相殺外しが役に立たない相手(テトリスの井戸がある)には付けない
+        let well = Weights { dodge_min_height: 15, dodge_needs_no_well: true, ..w.clone() };
+        let with_well = BattleContext { opponent_tetris_well: true, ..high };
+        assert_eq!(lethal_ready_value(&well, &rules, &with_well, &slot, false, true), 0.0);
+    }
+
+    #[test]
+    fn とどめは1回の消去で届く攻撃で見る() {
+        // 相手は17段(余裕3段)。合計3行でも、1行・2行に分かれて届くならとどめにしない
+        let w = Weights { lethal: 10.0, lethal_chunk: true, attack_sent_danger: 0.0, ..Weights::default() };
+        let ctx = BattleContext { opponent_danger: Some(17), ..Default::default() };
+        assert_eq!(battle_value(&w, &ctx, 3, 2, 2, 5, 0), 0.0);
+        // REN で合計3行をまとめて送っても、1回の消去で届くのが2行ならとどめにしない(ぷよテト2 は REN も1回ごとに送る)
+        assert_eq!(battle_value(&w, &ctx, 3, 3, 2, 5, 0), 0.0);
+        assert_eq!(battle_value(&w, &ctx, 5, 5, 5, 5, 0), 10.0);
+        // 相手の REN で打ち消される分を引く
+        let ren = BattleContext { opponent_cancel: 3, ..ctx };
+        assert_eq!(battle_value(&w, &ren, 5, 5, 5, 5, 0), 0.0);
+        // 使わない時は今までどおり合計で見る
+        let old = Weights { lethal_chunk: false, ..w.clone() };
+        assert_eq!(battle_value(&old, &ctx, 3, 2, 2, 5, 0), 10.0);
     }
 
     #[test]
@@ -1455,7 +1527,7 @@ mod tests {
         // 3行を受けてから届ける(届けた3行) と、すぐ相殺する(相殺した3行) の点の差(とどめにならない行数で比べる)
         let diff = |danger: u32, well: bool| {
             let ctx = BattleContext { opponent_danger: Some(danger), opponent_tetris_well: well, ..Default::default() };
-            battle_value(&w, &ctx, 3, 3, 0, 0) - battle_value(&w, &ctx, 0, 0, 0, 3)
+            battle_value(&w, &ctx, 3, 3, 3, 0, 0) - battle_value(&w, &ctx, 0, 0, 0, 0, 3)
         };
         assert_eq!(diff(8, false), 0.0, "相手が低ければ、受けてから撃っても得にならない");
         assert!(diff(16, false) > 0.0, "相手が15段以上で井戸が無ければ、受けてから撃つ方が得");
@@ -1463,7 +1535,7 @@ mod tests {
         // 0 なら今までどおり(相手が低くても届けた行にだけ点が付く)
         let off = Weights { dodge_min_height: 0, ..w.clone() };
         let ctx = BattleContext { opponent_danger: Some(8), ..Default::default() };
-        assert!(battle_value(&off, &ctx, 3, 3, 0, 0) > battle_value(&off, &ctx, 0, 0, 0, 3));
+        assert!(battle_value(&off, &ctx, 3, 3, 3, 0, 0) > battle_value(&off, &ctx, 0, 0, 0, 0, 3));
     }
 
     #[test]
@@ -1565,15 +1637,15 @@ mod tests {
         // 【2026-11-15】自分は7段(盤面5段 + 予告2行)。2行を相殺すると 2.0 × 2行 × 7/20 = 1.4
         let w = Weights { attack_sent_danger: 2.0, lethal: 0.0, cancel_danger: true, ..Weights::default() };
         let ctx = BattleContext { opponent_danger: Some(4), own_danger: 7, ..Default::default() };
-        assert!((battle_value(&w, &ctx, 0, 0, 7, 2) - 1.4).abs() < 1e-5);
+        assert!((battle_value(&w, &ctx, 0, 0, 0, 7, 2) - 1.4).abs() < 1e-5);
         // 相手(4段)が自分より低ければ、2行届けるより2行相殺する方が点が高い
-        assert!(battle_value(&w, &ctx, 2, 2, 7, 2) > battle_value(&w, &ctx, 4, 4, 7, 0));
+        assert!(battle_value(&w, &ctx, 2, 2, 2, 7, 2) > battle_value(&w, &ctx, 4, 4, 4, 7, 0));
         // 相手が17段なら、受けてから4行届ける方が点が高い
         let high = BattleContext { opponent_danger: Some(17), ..ctx };
-        assert!(battle_value(&w, &high, 4, 4, 7, 0) > battle_value(&w, &high, 2, 2, 7, 2));
+        assert!(battle_value(&w, &high, 4, 4, 4, 7, 0) > battle_value(&w, &high, 2, 2, 2, 7, 2));
         // 相手の情報が無ければ付けない(届く攻撃の点と同じ)
         let none = BattleContext { own_danger: 7, ..Default::default() };
-        assert_eq!(battle_value(&w, &none, 0, 0, 7, 2), 0.0);
+        assert_eq!(battle_value(&w, &none, 0, 0, 0, 7, 2), 0.0);
     }
 
     #[test]
@@ -1596,10 +1668,10 @@ mod tests {
         // 【2026-11-14・ユーザー「火力をため込んで相殺して迎え撃つ」】
         let w = Weights { counter_cancel: 2.0, counter_sent: -0.5, ..Weights::default() };
         let counter = BattleContext { strategy: Strategy::Counter, ..Default::default() };
-        assert_eq!(battle_value(&w, &counter, 4, 4, 5, 3), 2.0 * 3.0 - 0.5 * 4.0);
+        assert_eq!(battle_value(&w, &counter, 4, 4, 4, 5, 3), 2.0 * 3.0 - 0.5 * 4.0);
         // ほかの作戦では使わない
         let normal = BattleContext::default();
-        assert_eq!(battle_value(&w, &normal, 4, 4, 5, 3), 0.0);
+        assert_eq!(battle_value(&w, &normal, 4, 4, 4, 5, 3), 0.0);
         // 迎え撃ちの重み一式([counter] の表)を読める
         let text = "c4w_response = 0
 [counter]
@@ -1697,8 +1769,8 @@ tsd_stock = 1.0
             strategy: Strategy::Rush,
             ..Default::default()
         };
-        assert_eq!(battle_value(&w, &ctx, 6, 6, 0, 0), 10.0, "6行まとめてなら届く");
-        assert_eq!(battle_value(&w, &ctx, 6, 4, 0, 0), 0.0, "4行ずつでは打ち消される");
+        assert_eq!(battle_value(&w, &ctx, 6, 6, 6, 0, 0), 10.0, "6行まとめてなら届く");
+        assert_eq!(battle_value(&w, &ctx, 6, 4, 4, 0, 0), 0.0, "4行ずつでは打ち消される");
     }
 
     #[test]
@@ -1992,7 +2064,7 @@ tsd_stock = 1.0
         let w = Weights { pc_guard: -4.0, pc_guard_height: 7, ..Weights::default() };
         let safe = BattleContext { opponent_danger: Some(4), ..Default::default() };
         let pc = BattleContext { opponent_danger: Some(4), opponent_pc: true, ..Default::default() };
-        let v = |ctx: &BattleContext, top| battle_value(&w, ctx, 0, 0, top, 0);
+        let v = |ctx: &BattleContext, top| battle_value(&w, ctx, 0, 0, 0, top, 0);
         assert_eq!(v(&pc, 10) - v(&safe, 10), -12.0);
         assert_eq!(v(&pc, 7), v(&safe, 7), "保つ高さまでは減点しない");
     }

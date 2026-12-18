@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use crate::opening::Opening;
 use crate::strategy::Strategy;
 use crate::eval::{
-    battle_value, c4w_danger_fire_value, c4w_donate_fire_value, c4w_early_fire_value, c4w_fill_value, c4w_tst_value, counter_fire_value, evaluate, high_skim_value, low_clear_value, opponent_threat, ren_potential, reward, rival_fire_value, ren_cut_value, ren_pressure, ren_short_weak, t_not_fired, t_notch_fill_value, tetris_wait_value, tst_t_value, tsd_fire_value, BattleContext, EvalContext, Garbage, Weights,
+    battle_value, lethal_ready_value, c4w_danger_fire_value, c4w_donate_fire_value, c4w_early_fire_value, c4w_fill_value, c4w_tst_value, counter_fire_value, evaluate, high_skim_value, low_clear_value, opponent_threat, ren_potential, reward, rival_fire_value, ren_cut_value, ren_pressure, ren_short_weak, t_not_fired, t_notch_fill_value, tetris_wait_value, tst_t_value, tsd_fire_value, BattleContext, EvalContext, Garbage, Weights,
 };
 use tetrisai_core::{generate_into, Board, ClearResult, Move, Piece, Placement, PlayerState, Rules, Spawn};
 
@@ -206,6 +206,8 @@ struct Node {
     burst: u32,
     /// この局面までに1回にまとめて届く攻撃の最大
     chunk: u32,
+    /// この局面までに1回の消去で届いた攻撃の最大(相殺に使った分を除く。ぷよテト2 は REN も1回ごとに送る。`Weights::lethal_chunk`)
+    single: u32,
     /// 今の REN で、読みの中で打った弱い消去の数(`Weights::ren_short`)
     weak: u8,
     /// この読みの中で、中盤に T を発火以外に使ったか(`Weights::tst_t_only` を使う時だけ数える)
@@ -318,6 +320,7 @@ pub fn search(
         outgoing: 0,
         burst: if root.state.consecutive_clears > 0 { root.gauge } else { 0 },
         chunk: 0,
+        single: 0,
         weak: 0,
         t_spent: false,
         on_template: if let Opening::Template(t) = &root.opening { 1 + t.clears as u8 } else { 0 },
@@ -524,6 +527,7 @@ pub fn search(
                     let outgoing = parent.outgoing + result.attack - cancelled_now;
                     let burst = if result.lines > 0 { parent.burst + result.attack - cancelled_now } else { 0 };
                     let chunk = parent.chunk.max(parent.burst).max(burst);
+                    let single = parent.single.max(result.attack.saturating_sub(cancelled_now));
                     let our_top = state.board.max_height() + risen + pending;
                     let ctx = EvalContext {
                         t_available,
@@ -538,7 +542,8 @@ pub fn search(
                     };
                     let score = r
                         + evaluate(weights, rules, &state.board, state.back_to_back, &ctx)
-                        + battle_value(weights, &battle, outgoing, chunk, our_top, consumed - risen);
+                        + battle_value(weights, &battle, outgoing, chunk, single, our_top, consumed - risen)
+                        + lethal_ready_value(weights, rules, &battle, &state.board, state.back_to_back, t_known > 0);
                     nodes += 1;
 
                     let first = if depth == 0 { u32::MAX } else { parent.first };
@@ -556,6 +561,7 @@ pub fn search(
                         outgoing,
                         burst,
                         chunk,
+                        single,
                         weak,
                         t_spent,
                         on_template,
@@ -646,6 +652,7 @@ pub fn search(
                         let outgoing = node.outgoing + result.attack - cancelled_now;
                         let burst = if result.lines > 0 { node.burst + result.attack - cancelled_now } else { 0 };
                         let chunk = node.chunk.max(node.burst).max(burst);
+                        let single = node.single.max(result.attack.saturating_sub(cancelled_now));
                         let our_top = state.board.max_height() + risen + pending;
                         let ctx = EvalContext {
                             t_available: 1,
@@ -691,7 +698,8 @@ pub fn search(
 )
                             }
                             + evaluate(weights, rules, &state.board, state.back_to_back, &ctx)
-                            + battle_value(weights, &battle, outgoing, chunk, our_top, consumed - risen);
+                            + battle_value(weights, &battle, outgoing, chunk, single, our_top, consumed - risen)
+                            + lethal_ready_value(weights, rules, &battle, &state.board, state.back_to_back, true);
                         nodes += 1;
                         best = best.max(s);
                     }
