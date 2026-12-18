@@ -956,6 +956,9 @@ pub enum Opening {
     Pco(PieceLocation),
 }
 
+/// 開幕C4W の重み(`Weights::c4w_open`)を使う手数の上限。組めないまま続く局で、いつまでも C4W を狙わないようにする
+const C4W_OPEN_PIECES: u32 = 80;
+
 /// 開幕に何を目指すか(2026-11-05・ユーザー。全自動の設定で選ぶ)。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OpeningMode {
@@ -1169,6 +1172,8 @@ pub struct OpeningTracker {
     attacked_clears: u32,
     /// この局で開幕C4W(種3)を選んだ(`OpeningMode::Custom` で中盤の C4W を使わない時も、この局は C4W を使う)
     chose_seed3: bool,
+    /// 開幕C4W の途中なら、(置いた手数, 直前に続けて消していた回数)。最初の C4W を撃ち終えるか `C4W_OPEN_PIECES` 手で None に戻る
+    c4w_open: Option<(u32, u32)>,
     /// 相手が C4W の局でパフェの後は素の打ち方にする(`Weights::after_pc_vs_c4w_plain`。`with_after_pc_vs_c4w`)
     after_pc_vs_c4w_plain: bool,
     /// この局で相手の C4W を見た(`note_opponent`)
@@ -1202,6 +1207,7 @@ impl OpeningTracker {
             attacked_well: false,
             attacked_clears: 1,
             chose_seed3: false,
+            c4w_open: None,
             after_pc_vs_c4w_plain: false,
             opponent_c4w: false,
             plain_after_pc: false,
@@ -1226,6 +1232,11 @@ impl OpeningTracker {
     /// テンプレの途中で攻撃された局は、その局の終わりまで作戦層を「C4W で対抗」にする(相手が C4W でなくても。2026-11-10)
     pub fn force_rival(&self) -> bool {
         self.attacked_well && self.attacked
+    }
+
+    /// 開幕C4W の途中か(`Root::c4w_open` に入れる。2026-12-19)
+    pub fn c4w_open_now(&self) -> bool {
+        self.c4w_open.is_some()
     }
 
     /// C4W を使わないモードか(`OpeningMode::BanC4w` と、中盤の C4W を外した `Custom`)。`Root::no_c4w` に入れ、
@@ -1346,6 +1357,11 @@ impl OpeningTracker {
             self.attacked = true;
         }
         let changed = self.last_board.is_some_and(|b| b != board);
+        if let (Some((pieces, clears)), true) = (self.c4w_open, changed) {
+            let now = root.state.consecutive_clears;
+            // 4回以上続いた REN が終わったら、開幕の C4W は撃ち終えた
+            self.c4w_open = if (clears >= 4 && now == 0) || pieces + 1 >= C4W_OPEN_PIECES { None } else { Some((pieces + 1, now)) };
+        }
         let fewer_cells = self.last_board.is_some_and(|b| count(&b) > count(&board));
         // この手で消した行数(ミノ1つ = 4マス置いて、10マスずつ消える)。割り切れなければ 0 にせず、図から外れたことにする
         let cleared_lines = self.last_board.map_or(0, |b| {
@@ -1439,6 +1455,7 @@ impl OpeningTracker {
 
     fn choose(&mut self, root: &Root, rules: &Rules) {
         self.chose_seed3 = false;
+        self.c4w_open = None;
         if matches!(self.mode, OpeningMode::Pco | OpeningMode::Custom(OpeningChoice { pco: true, .. })) {
             if let Some((loc, p)) = pco_next(root, 0, PCO_FIRST_BUDGET_MS, rules) {
                 if p >= PCO_START {
@@ -1474,6 +1491,7 @@ impl OpeningTracker {
             mode => mode,
         };
         self.chose_seed3 = mode == OpeningMode::Seed3;
+        self.c4w_open = self.chose_seed3.then_some((0, 0));
         self.state = State::Plain(0);
         match mode {
             OpeningMode::Tsd => {

@@ -123,6 +123,7 @@ pub fn leaf_root(root: &Root, leaf: &Leaf) -> Root {
         strategy: root.strategy,
         opening_well: root.opening_well,
         no_c4w: root.no_c4w,
+        c4w_open: root.c4w_open,
         root_prior: Vec::new(),
     }
 }

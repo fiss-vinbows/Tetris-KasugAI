@@ -138,6 +138,7 @@ fn main() {
             root.opening = tracker.observe(root, &rules);
             root.opening_well = tracker.well_now();
             root.no_c4w = tracker.bans_c4w();
+            root.c4w_open = tracker.c4w_open_now();
         }
     };
     // 【2026-11-13・ユーザー「C4Wを禁止するモードを設けたい」】C4W を使わないモード(--opening ban_c4w)では、

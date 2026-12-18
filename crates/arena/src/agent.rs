@@ -162,6 +162,7 @@ impl EngineAgent {
             root.opening = tracker.observe(root, &self.rules);
             root.opening_well = tracker.well_now();
             root.no_c4w = tracker.bans_c4w();
+            root.c4w_open = tracker.c4w_open_now();
         }
     }
 }

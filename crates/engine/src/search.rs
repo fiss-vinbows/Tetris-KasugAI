@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use crate::opening::Opening;
 use crate::strategy::Strategy;
 use crate::eval::{
-    battle_value, lethal_ready_value, c4w_danger_fire_value, c4w_donate_fire_value, c4w_early_fire_value, c4w_fill_value, c4w_tst_value, counter_fire_value, evaluate, high_skim_value, low_clear_value, opponent_threat, ren_potential, reward, rival_fire_value, ren_cut_value, ren_pressure, ren_short_weak, t_not_fired, t_notch_fill_value, tetris_wait_value, tst_t_value, tsd_fire_value, BattleContext, EvalContext, Garbage, Weights,
+    battle_value, even_low_value, lethal_ready_value, c4w_danger_fire_value, c4w_donate_fire_value, c4w_early_fire_value, c4w_fill_value, c4w_tst_value, counter_fire_value, evaluate, high_skim_value, low_clear_value, opponent_threat, ren_potential, reward, rival_fire_value, ren_cut_value, ren_pressure, ren_short_weak, t_not_fired, t_notch_fill_value, tetris_wait_value, tst_t_value, tsd_fire_value, BattleContext, EvalContext, Garbage, Weights,
 };
 use tetrisai_core::{generate_into, Board, ClearResult, Move, Piece, Placement, PlayerState, Rules, Spawn};
 
@@ -72,6 +72,8 @@ pub struct Root {
     pub opening_well: bool,
     /// C4W を使わない(中あけの評価・REN を切った手の減点を使わない。`OpeningTracker::bans_c4w`。2026-11-13)
     pub no_c4w: bool,
+    /// 開幕C4W の途中(`OpeningTracker::c4w_open_now`)。`Weights::c4w_open` があれば、それで考える(2026-12-19)
+    pub c4w_open: bool,
     /// 1手目の事前の加点(AlphaZero 型の方策。tetrisai-az。2026-12-04)。空でなければ、1手目はここにある手だけを読み、
     /// その手の点に加点を足す
     pub root_prior: Vec<(Placement, f32)>,
@@ -291,7 +293,11 @@ pub fn search(
     let weights = match (&root.strategy, &weights.rush, &weights.counter) {
         (crate::strategy::Strategy::Rush, Some(rush), _) => rush.as_ref(),
         (crate::strategy::Strategy::Counter, _, Some(counter)) => counter.as_ref(),
-        _ => weights,
+        _ => match &weights.c4w_open {
+            // 【2026-12-19】開幕C4W の局は、最初の C4W を撃ち終えるまで専用の重み一式で考える
+            Some(open) if root.c4w_open => open.as_ref(),
+            _ => weights,
+        },
     };
     // 【2026-11-09】開幕パフェの間は、pco.rs が選んだ位置に置く(入らなければふつうに考える)
     if let Opening::Pco(loc) = &root.opening {
@@ -454,7 +460,7 @@ pub fn search(
                             0.0
                         }
                         + reward(weights, rules, mv, &result) + high_skim_value(weights, &result, parent.state.board.max_height() + parent.risen)
-                        + if root.no_c4w { 0.0 } else { ren_cut_value(weights, parent.state.consecutive_clears, result.lines, &state.board, ren_pressure(weights, incoming_total - parent.consumed, &battle)) }
+                        + if root.no_c4w { 0.0 } else { ren_cut_value(weights, parent.state.consecutive_clears, result.lines, &parent.state.board, &state.board, ren_pressure(weights, incoming_total - parent.consumed, &battle)) }
                         + if root.no_c4w { 0.0 } else { c4w_fill_value(weights, &parent.state.board, &state.board, result.lines) }
                             + if root.opening.is_active() { 0.0 } else { t_notch_fill_value(weights, &parent.state.board, &state.board, result.lines) }
                             + if root.opening.is_active() { 0.0 } else { tetris_wait_value(weights, &parent.state.board, options_here[..count].iter().any(|o| o.0 == Piece::I), mv.placement.location.piece, &result, parent.state.board.max_height() + parent.risen + incoming_total - parent.consumed) }
@@ -543,7 +549,8 @@ pub fn search(
                     let score = r
                         + evaluate(weights, rules, &state.board, state.back_to_back, &ctx)
                         + battle_value(weights, &battle, outgoing, chunk, single, our_top, consumed - risen)
-                        + lethal_ready_value(weights, rules, &battle, &state.board, state.back_to_back, t_known > 0);
+                        + lethal_ready_value(weights, rules, &battle, &state.board, state.back_to_back, t_known > 0)
+                        + even_low_value(weights, root.state.board.max_height(), &state.board, risen + pending);
                     nodes += 1;
 
                     let first = if depth == 0 { u32::MAX } else { parent.first };
@@ -678,7 +685,7 @@ pub fn search(
                                 0.0
                             }
                             + reward(weights, rules, mv, &result) + high_skim_value(weights, &result, node.state.board.max_height() + node.risen)
-                            + if root.no_c4w { 0.0 } else { ren_cut_value(weights, node.state.consecutive_clears, result.lines, &state.board, ren_pressure(weights, incoming_total - node.consumed, &battle)) }
+                            + if root.no_c4w { 0.0 } else { ren_cut_value(weights, node.state.consecutive_clears, result.lines, &node.state.board, &state.board, ren_pressure(weights, incoming_total - node.consumed, &battle)) }
                             + if root.no_c4w { 0.0 } else { c4w_fill_value(weights, &node.state.board, &state.board, result.lines) }
                             + if root.opening.is_active() { 0.0 } else { tst_t_value(weights, rules, &node.state.board, &state.board, mv.placement.location.piece, &result, node.t_spent, true) }
                             + if root.opening.is_active() { 0.0 } else { t_notch_fill_value(weights, &node.state.board, &state.board, result.lines) }
@@ -699,7 +706,8 @@ pub fn search(
                             }
                             + evaluate(weights, rules, &state.board, state.back_to_back, &ctx)
                             + battle_value(weights, &battle, outgoing, chunk, single, our_top, consumed - risen)
-                            + lethal_ready_value(weights, rules, &battle, &state.board, state.back_to_back, true);
+                            + lethal_ready_value(weights, rules, &battle, &state.board, state.back_to_back, true)
+                            + even_low_value(weights, root.state.board.max_height(), &state.board, risen + pending);
                         nodes += 1;
                         best = best.max(s);
                     }

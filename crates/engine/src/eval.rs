@@ -128,6 +128,23 @@ pub struct Weights {
     /// 中あけが残っている(`shape::ren_rows` の見積もりが2行以上)のに、続いていた REN を消さない手で切った
     /// (2026-11-07。少しだけ消して積み直すのを減らす)
     pub ren_cut: f32,
+    /// C4W を撃っている途中(続けて3回以上消していて、中あけが見積もりで3行以上残っている)で REN を切った手の点。0 なら使わない。
+    /// `ren_cut_calm` で減点しない時にも付ける(`ren_cut` も効く時は、きついほうだけ)。
+    /// 【2026-12-19・ユーザー「C4Wをすぐに中断してしまう」】実機の2局目 2588手目で、中あけが4行残っているのに4回で REN を切った。
+    /// 相手がおとなしいと `ren_cut_calm` で切る手の減点が無くなり、後の TSD のほうが高く見えていた
+    #[serde(default)]
+    pub ren_cut_c4w: f32,
+    /// 自分の盤面が `even_low_height` 段以下の時、予告を受け終えた後のマスの数が奇数になる局面の点(負の数)。0 なら使わない。
+    /// パフェはマスが偶数の時だけ取れ、マスの偶奇はミノやライン消去では変わらず、奇数行のおじゃまを受けた時だけ変わる(1行9マス)。
+    /// 奇数なら奇数行を受けて偶数にし、偶数なら奇数行を受けないように打ち消す手を選ばせる。
+    /// 【2026-12-19・ユーザー「6段以下のとき自分のテトリミノは偶数であることを高く評価させたい。奇数であればわざと受けて偶数に
+    /// なるような挙動としたい」】
+    /// 1人打ち(約4万7千手)で、−25 なら6段以下で奇数の割合が 41 → 27%、パフェが 48 → 77回、火力は −3%
+    #[serde(default)]
+    pub even_low: f32,
+    /// `even_low` を使う自分の盤面の高さの上限(0 なら 6)
+    #[serde(default)]
+    pub even_low_height: u32,
     /// `ren_cut` を、追撃が来そうな時だけ効かせる(`ren_pressure`)。
     /// 【2026-12-02・ユーザー「相手の攻撃が来たとき相殺をするのはいいけれどそのまま REN を続ける癖がある。相手の追撃が来ない
     /// 場合は組みなおす。すぐ来る見込みがある場合は現状にするか C4W をやめて通常形に戻す」】実機(12/01、Rydia 対 CC2)で、
@@ -160,6 +177,12 @@ pub struct Weights {
     /// 【2026-12-15・ユーザー「ゆるめる」】目標8行を全部積む前提だと、相手が4行撃てる時は高さ6段以下でしか組み始めず、
     /// 実機で C4W をほとんど組まなくなった。撃ち始めの目標(`c4w_early_fire`)は変えずに、安全度だけをゆるめる
     pub c4w_safety_rows: u32,
+    /// `c4w_safety` の天井の段数(0 なら 20)。ミノが出るのは中央4列なので、中あけの盤面は壁が20段に届いてもすぐには負けない
+    /// 【2026-12-19・ユーザー「7段まで積んだところで相手の4行が届き、危なくなって撃ち始めました。本当に危ないのでしょうか？」】
+    /// その局面からの打ち直し(320回)では、28段にすると負けは変わらず(0.6% と 1.2%)、続けて届けた攻撃が 6.6 → 13.7行に増えた。
+    /// しかし開幕C4W・Cold Clear 2 相手の対局全体(100局)では 83.0% → 74.0%(差 −9.0±5.3点)だったので、今は使わない
+    #[serde(default)]
+    pub c4w_safety_limit: u32,
     /// 組み切る前に、安全なのに REN を撃ち始めた手の、足りない行1行あたり(`c4w_safety` の時だけ)
     #[serde(default)]
     pub c4w_early_fire: f32,
@@ -489,6 +512,12 @@ pub struct Weights {
     /// 迎え撃ちの間だけ使う重み一式(設定ファイルの [counter] の表)。あれば、相手の C4W に間に合わない時に早撃ちの代わりに使う
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counter: Option<Box<Weights>>,
+    /// 開幕C4W(種3)を選んだ局で、最初の C4W を撃ち終えるまで使う重み一式(設定ファイルの [c4w_open] の表。`Root::c4w_open`)。
+    /// 【2026-12-19・ユーザー「開幕C4Wの設定が反映されない」】TDテンプレで学習した Noel の重みは種3の点が小さく、開幕C4W を選んでも
+    /// 30手以内に種3の形になるのが半分で、C4W を組まなかった
+    /// Noel に cc2_c4w.toml の重みをこの表として足すと、開幕C4W・Cold Clear 2 相手(倒すまで打つ)で 55.5% → 81.5%(100局)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub c4w_open: Option<Box<Weights>>,
 }
 
 /// 盤面の評価に渡す、局面ごとの値。
@@ -611,6 +640,9 @@ impl Default for Weights {
             air_tsd_slot: 0.0,
             spawn_margin: 0,
             ren_cut: 0.0,
+            ren_cut_c4w: 0.0,
+            even_low: 0.0,
+            even_low_height: 0,
             ren_cut_calm: false,
             c4w_fill: 0.0,
             c4w_fill_rows: 0,
@@ -618,6 +650,7 @@ impl Default for Weights {
             c4w_safety_margin: 0,
             c4w_target_rows: 0,
             c4w_safety_rows: 0,
+            c4w_safety_limit: 0,
             c4w_early_fire: 0.0,
             c4w_danger_fire: 0.0,
             c4w_danger_fire_rows: 0,
@@ -707,6 +740,7 @@ impl Default for Weights {
             counter_cancel: 0.0,
             counter_sent: 0.0,
             counter: None,
+            c4w_open: None,
         }
     }
 }
@@ -1110,7 +1144,8 @@ pub fn c4w_safe(w: &Weights, board: &Board, extra: u32, threat: u32) -> bool {
     if w.c4w_safety_rows > 0 {
         to_go = to_go.min(w.c4w_safety_rows);
     }
-    board.max_height() + extra + threat + to_go + w.c4w_safety_margin <= 20
+    let limit = if w.c4w_safety_limit == 0 { 20 } else { w.c4w_safety_limit };
+    board.max_height() + extra + threat + to_go + w.c4w_safety_margin <= limit
 }
 
 /// 組み切る前に、安全なのに REN を撃ち始めた手の点(`Weights::c4w_early_fire`)。`prior` はこの手の前に続いていた消去の回数。
@@ -1173,11 +1208,26 @@ pub fn c4w_fill_value(w: &Weights, before: &Board, after: &Board, lines: u32) ->
 
 /// 中あけが残っている(`shape::ren_rows` の見積もりが2行以上)のに REN を切った手の点。`prior` はこの手の前に続いていた消去の回数、`board` は置いた後の盤面。
 /// `pressure` は追撃が来そうか(`ren_pressure`)。`ren_cut_calm` なら、追撃が来そうな時だけ減点する。
-pub fn ren_cut_value(w: &Weights, prior: u32, lines: u32, board: &Board, pressure: bool) -> f32 {
-    if w.ren_cut == 0.0 || prior == 0 || lines > 0 || shape::ren_rows(board) < 2 || (w.ren_cut_calm && !pressure) {
+/// `before` は置く前の盤面(`ren_cut_c4w` は、井戸を埋めて壊す切り方も減点するため、置く前の行数で見る)。
+pub fn ren_cut_value(w: &Weights, prior: u32, lines: u32, before: &Board, board: &Board, pressure: bool) -> f32 {
+    if prior == 0 || lines > 0 || (w.ren_cut == 0.0 && w.ren_cut_c4w == 0.0) {
         return 0.0;
     }
-    w.ren_cut
+    let cut = if shape::ren_rows(board) < 2 || (w.ren_cut_calm && !pressure) { 0.0 } else { w.ren_cut };
+    // C4W を撃っている途中なら、相手がおとなしくても切らない
+    let firing = if w.ren_cut_c4w != 0.0 && prior >= 3 && shape::ren_rows(before) >= 3 { w.ren_cut_c4w } else { 0.0 };
+    cut.min(firing)
+}
+
+/// 低い時に、自分のマスの数を偶数に保つための点(`Weights::even_low`)。`root_height` は読み始めの自分の高さ、
+/// `garbage` は盤面にまだ足していないおじゃまの行数(せり上がったとみなした分 + 残っている予告)。
+pub fn even_low_value(w: &Weights, root_height: u32, board: &Board, garbage: u32) -> f32 {
+    let limit = if w.even_low_height == 0 { 6 } else { w.even_low_height };
+    if w.even_low == 0.0 || root_height > limit {
+        return 0.0;
+    }
+    let cells: u32 = board.cols.iter().map(|c| c.count_ones()).sum();
+    if (cells + 9 * garbage) % 2 == 1 { w.even_low } else { 0.0 }
 }
 
 /// `ren_short` で数える弱い消去か。`pending` は置く前に残っている予告(相殺に使う消去は数えない)、`top` は置く前の高さ。
@@ -1399,21 +1449,47 @@ mod tests {
     }
 
     #[test]
+    fn 低い時は受け終えた後のマスが奇数になる局面を減点する() {
+        let w = Weights { even_low: -5.0, ..Weights::default() };
+        let even = Board::from_rows(&["####......", "####......"]);
+        let odd = Board::from_rows(&["####......", "#########."]);
+        assert_eq!(even_low_value(&w, 2, &even, 0), 0.0);
+        assert_eq!(even_low_value(&w, 2, &odd, 0), -5.0, "奇数ではパフェが取れない");
+        assert_eq!(even_low_value(&w, 2, &odd, 1), 0.0, "奇数行を受けると偶数になる");
+        assert_eq!(even_low_value(&w, 2, &odd, 4), -5.0, "偶数行を受けても奇数のまま");
+        assert_eq!(even_low_value(&w, 2, &even, 3), -5.0, "偶数の時に奇数行を受けると奇数になる");
+        assert_eq!(even_low_value(&w, 7, &odd, 0), 0.0, "6段を超えたら見ない");
+    }
+
+    #[test]
+    fn c4wを撃っている途中なら相手がおとなしくてもrenを切る手を減点する() {
+        let calm = BattleContext::default();
+        let w = Weights { ren_cut: -4.0, ren_cut_calm: true, ren_cut_c4w: -12.0, ..Weights::default() };
+        // 2026-12-19 実機の2局目 2587手目の後(中あけが4行残っている)
+        let well = Board::from_rows(&["###....###", "###....###", "####...###", "#####..###", "#.########"]);
+        assert_eq!(ren_cut_value(&w, 4, 0, &well, &well, ren_pressure(&w, 0, &calm)), -12.0);
+        let filled = Board::from_rows(&["###....###", "###...####", "####.#####", "######.###", "#.########"]);
+        assert_eq!(ren_cut_value(&w, 4, 0, &well, &filled, ren_pressure(&w, 0, &calm)), -12.0, "井戸を埋めて壊す切り方(実機の 2588手目)");
+        assert_eq!(ren_cut_value(&w, 4, 1, &well, &well, ren_pressure(&w, 0, &calm)), 0.0, "消した手は切っていない");
+        assert_eq!(ren_cut_value(&w, 2, 0, &well, &well, ren_pressure(&w, 0, &calm)), 0.0, "相殺だけの短い REN は今までどおり組み直してよい");
+    }
+
+    #[test]
     fn ren_cut_calmなら追撃が来そうな時だけrenを切る手を減点する() {
         // 中あけが6行残った盤面(左右3列ずつ埋まり、中央4列が空いている)
         let well = Board::from_rows(&["###....###"; 6]);
         let calm = BattleContext::default();
         let mut w = Weights { ren_cut: -4.0, ..Weights::default() };
-        assert_eq!(ren_cut_value(&w, 3, 0, &well, ren_pressure(&w, 0, &calm)), -4.0, "ren_cut_calm でなければ今までどおり");
+        assert_eq!(ren_cut_value(&w, 3, 0, &well, &well, ren_pressure(&w, 0, &calm)), -4.0, "ren_cut_calm でなければ今までどおり");
         w.ren_cut_calm = true;
-        assert_eq!(ren_cut_value(&w, 3, 0, &well, ren_pressure(&w, 0, &calm)), 0.0, "打ち消しきって追撃も来そうにない");
-        assert_eq!(ren_cut_value(&w, 3, 0, &well, ren_pressure(&w, 2, &calm)), -4.0, "予告が残っている");
+        assert_eq!(ren_cut_value(&w, 3, 0, &well, &well, ren_pressure(&w, 0, &calm)), 0.0, "打ち消しきって追撃も来そうにない");
+        assert_eq!(ren_cut_value(&w, 3, 0, &well, &well, ren_pressure(&w, 2, &calm)), -4.0, "予告が残っている");
         let threat = BattleContext { opponent_threat: 4, ..BattleContext::default() };
-        assert_eq!(ren_cut_value(&w, 3, 0, &well, ren_pressure(&w, 0, &threat)), -4.0, "相手が次に4行撃てる");
+        assert_eq!(ren_cut_value(&w, 3, 0, &well, &well, ren_pressure(&w, 0, &threat)), -4.0, "相手が次に4行撃てる");
         let small = BattleContext { opponent_threat: 2, ..BattleContext::default() };
-        assert_eq!(ren_cut_value(&w, 3, 0, &well, ren_pressure(&w, 0, &small)), 0.0, "相手の次の攻撃が小さい");
+        assert_eq!(ren_cut_value(&w, 3, 0, &well, &well, ren_pressure(&w, 0, &small)), 0.0, "相手の次の攻撃が小さい");
         let ren = BattleContext { opponent_cancel: 1, ..BattleContext::default() };
-        assert_eq!(ren_cut_value(&w, 3, 0, &well, ren_pressure(&w, 0, &ren)), -4.0, "相手が REN の途中");
+        assert_eq!(ren_cut_value(&w, 3, 0, &well, &well, ren_pressure(&w, 0, &ren)), -4.0, "相手が REN の途中");
     }
 
     #[test]
@@ -1594,6 +1670,9 @@ mod tests {
         assert!(!c4w_safe(&w, &start, 0, 4), "9 + 4 + 8 + 2 = 23");
         assert!(c4w_safe(&loose, &start, 0, 4), "9 + 4 + 3 + 2 = 18");
         assert!(!c4w_safe(&loose, &start, 3, 4), "予告が3行あれば 21 で危ない");
+        let high = Weights { c4w_safety_limit: 28, ..loose.clone() };
+        assert!(c4w_safe(&high, &start, 10, 4), "天井を28段にすると 9 + 10 + 4 + 3 + 2 = 28 まで安全");
+        assert!(!c4w_safe(&high, &start, 11, 4));
         assert_eq!(c4w_early_fire_value(&loose, &well, &fired, 1, 0, 0, 0), -3.0);
         // 危ない時だけ、組んだ C4W の REN に点を付ける
         let danger = Weights { c4w_danger_fire: 3.0, ..w.clone() };
@@ -1976,10 +2055,10 @@ tsd_stock = 1.0
         // REN が続いていて、消さず、中あけが2行以上残る時だけ減点する
         let w = Weights { ren_cut: -20.0, ..Weights::default() };
         let well = Board::from_rows(&["###....###", "###....###", "###.######"]);
-        assert_eq!(ren_cut_value(&w, 2, 0, &well, false), -20.0);
-        assert_eq!(ren_cut_value(&w, 0, 0, &well, false), 0.0, "REN が無ければ切っていない");
-        assert_eq!(ren_cut_value(&w, 2, 1, &well, false), 0.0, "消した手は切っていない");
-        assert_eq!(ren_cut_value(&w, 2, 0, &Board::from_rows(&["###.######"]), false), 0.0, "中あけが残っていなければ自然な終わり");
+        assert_eq!(ren_cut_value(&w, 2, 0, &well, &well, false), -20.0);
+        assert_eq!(ren_cut_value(&w, 0, 0, &well, &well, false), 0.0, "REN が無ければ切っていない");
+        assert_eq!(ren_cut_value(&w, 2, 1, &well, &well, false), 0.0, "消した手は切っていない");
+        assert_eq!(ren_cut_value(&w, 2, 0, &well, &Board::from_rows(&["###.######"]), false), 0.0, "中あけが残っていなければ自然な終わり");
     }
 
     #[test]
