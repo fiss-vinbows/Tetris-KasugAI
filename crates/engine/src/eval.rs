@@ -518,6 +518,12 @@ pub struct Weights {
     /// Noel に cc2_c4w.toml の重みをこの表として足すと、開幕C4W・Cold Clear 2 相手(倒すまで打つ)で 55.5% → 81.5%(100局)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub c4w_open: Option<Box<Weights>>,
+    /// 中盤でも、自分の盤面がこの段数以下で予告が無ければ `c4w_open` の重みに切り替えて C4W を組み始める(0 なら切り替えない)。
+    /// 撃ち終えるか、組めないまま高くなったら元の重みに戻る。`OpeningTracker::with_c4w_mid`
+    /// 【2026-12-19・ユーザー「中盤の C4W を増やす」】実機の第1局は開幕の後の約680手で C4W が0回で、決着まで長引いた
+    /// Cold Clear 2 相手(倒すまで打つ)で 4 段にすると、開幕C4W 78.8% → 91.5%(200局)・TD の開幕 49.5% → 77.5%(100局)。6段は開幕C4W で上がらなかった
+    #[serde(default)]
+    pub c4w_mid_height: u32,
 }
 
 /// 盤面の評価に渡す、局面ごとの値。
@@ -741,6 +747,7 @@ impl Default for Weights {
             counter_sent: 0.0,
             counter: None,
             c4w_open: None,
+            c4w_mid_height: 0,
         }
     }
 }

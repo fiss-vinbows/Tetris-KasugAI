@@ -958,6 +958,8 @@ pub enum Opening {
 
 /// 開幕C4W の重み(`Weights::c4w_open`)を使う手数の上限。組めないまま続く局で、いつまでも C4W を狙わないようにする
 const C4W_OPEN_PIECES: u32 = 80;
+/// 中盤で組み始めた C4W を、中あけが無いままこの段数になったらあきらめる
+const C4W_MID_GIVE_UP: u32 = 10;
 
 /// 開幕に何を目指すか(2026-11-05・ユーザー。全自動の設定で選ぶ)。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1174,6 +1176,10 @@ pub struct OpeningTracker {
     chose_seed3: bool,
     /// 開幕C4W の途中なら、(置いた手数, 直前に続けて消していた回数)。最初の C4W を撃ち終えるか `C4W_OPEN_PIECES` 手で None に戻る
     c4w_open: Option<(u32, u32)>,
+    /// 今の C4W を中盤に組み始めたか(開幕なら false)
+    c4w_mid: bool,
+    /// 中盤でも C4W を組み始める自分の高さの上限(`Weights::c4w_mid_height`。0 なら組み始めない。`with_c4w_mid`)
+    c4w_mid_height: u32,
     /// 相手が C4W の局でパフェの後は素の打ち方にする(`Weights::after_pc_vs_c4w_plain`。`with_after_pc_vs_c4w`)
     after_pc_vs_c4w_plain: bool,
     /// この局で相手の C4W を見た(`note_opponent`)
@@ -1208,6 +1214,8 @@ impl OpeningTracker {
             attacked_clears: 1,
             chose_seed3: false,
             c4w_open: None,
+            c4w_mid: false,
+            c4w_mid_height: 0,
             after_pc_vs_c4w_plain: false,
             opponent_c4w: false,
             plain_after_pc: false,
@@ -1234,7 +1242,13 @@ impl OpeningTracker {
         self.attacked_well && self.attacked
     }
 
-    /// 開幕C4W の途中か(`Root::c4w_open` に入れる。2026-12-19)
+    /// 中盤でも C4W を組み始める自分の高さの上限(`Weights::c4w_mid_height`。0 なら組み始めない)
+    pub fn with_c4w_mid(mut self, height: u32) -> Self {
+        self.c4w_mid_height = height;
+        self
+    }
+
+    /// C4W 専用の重みを使う所か(開幕C4W の途中か、中盤に組み始めた C4W の途中。`Root::c4w_open` に入れる。2026-12-19)
     pub fn c4w_open_now(&self) -> bool {
         self.c4w_open.is_some()
     }
@@ -1360,7 +1374,8 @@ impl OpeningTracker {
         if let (Some((pieces, clears)), true) = (self.c4w_open, changed) {
             let now = root.state.consecutive_clears;
             // 4回以上続いた REN が終わったら、開幕の C4W は撃ち終えた
-            self.c4w_open = if (clears >= 4 && now == 0) || pieces + 1 >= C4W_OPEN_PIECES { None } else { Some((pieces + 1, now)) };
+            let stuck = self.c4w_mid && board.max_height() >= C4W_MID_GIVE_UP && crate::shape::ren_rows(&board) == 0;
+            self.c4w_open = if (clears >= 4 && now == 0) || pieces + 1 >= C4W_OPEN_PIECES || stuck { None } else { Some((pieces + 1, now)) };
         }
         let fewer_cells = self.last_board.is_some_and(|b| count(&b) > count(&board));
         // この手で消した行数(ミノ1つ = 4マス置いて、10マスずつ消える)。割り切れなければ 0 にせず、図から外れたことにする
@@ -1448,6 +1463,19 @@ impl OpeningTracker {
         if changed || root.queue.len() != self.last_queue_len {
             self.repick(root, rules);
         }
+        // 【2026-12-19・ユーザー「中盤の C4W を増やす」】序盤の作戦が終わった後、低くて予告も無ければ C4W を組み始める
+        if self.c4w_open.is_none()
+            && changed
+            && matches!(self.state, State::Done)
+            && board.max_height() <= self.c4w_mid_height
+            && !board.is_empty()
+            && root.state.consecutive_clears == 0
+            && root.incoming.iter().all(|g| g.lines == 0)
+            && !self.bans_c4w()
+        {
+            self.c4w_open = Some((0, 0));
+            self.c4w_mid = true;
+        }
         self.last_queue_len = root.queue.len();
         self.last_board = Some(board);
         self.opening()
@@ -1492,6 +1520,7 @@ impl OpeningTracker {
         };
         self.chose_seed3 = mode == OpeningMode::Seed3;
         self.c4w_open = self.chose_seed3.then_some((0, 0));
+        self.c4w_mid = false;
         self.state = State::Plain(0);
         match mode {
             OpeningMode::Tsd => {
@@ -1728,6 +1757,35 @@ pub(crate) mod tests {
             tracker.choose(&root, &rules);
             assert_ne!(tracker.state, State::Done, "種 {seed}");
         }
+    }
+
+    #[test]
+    fn c4w専用の重みは開幕と中盤の低い時に使い_撃ち終えたら戻す() {
+        let rules = Rules::ppt2();
+        let queue: Vec<Piece> = "IOTSZJ".chars().map(|c| Piece::from_char(c).unwrap()).collect();
+        let root = |rows: &[&str], clears: u32, incoming: u32| {
+            let mut state = tetrisai_core::PlayerState::new(Board::from_rows(rows));
+            state.consecutive_clears = clears;
+            Root { state, queue: queue.clone(), incoming: vec![crate::IncomingGarbage { lines: incoming, delay: 2 }], ..Default::default() }
+        };
+        let mut t = OpeningTracker::with_mode(1, OpeningMode::Seed3).with_c4w_mid(4);
+        t.observe(&root(&[], 0, 0), &rules);
+        assert!(t.c4w_open_now(), "開幕C4W");
+        t.observe(&root(&["####......"; 9], 5, 0), &rules);
+        assert!(t.c4w_open_now(), "REN の途中");
+        t.observe(&root(&["#####....."; 9], 0, 0), &rules);
+        assert!(!t.c4w_open_now(), "撃ち終えた。9段では組み始めない");
+        t.observe(&root(&["####......"; 4], 0, 2), &rules);
+        assert!(!t.c4w_open_now(), "予告がある");
+        t.observe(&root(&["#####....."; 4], 0, 0), &rules);
+        assert!(t.c4w_open_now(), "低くて予告も無ければ中盤でも組み始める");
+        t.observe(&root(&["####......"; 10], 0, 0), &rules);
+        assert!(!t.c4w_open_now(), "中あけが無いまま高くなったらあきらめる");
+        let mut ban = OpeningTracker::with_mode(1, OpeningMode::parse("td+no_mid_c4w").unwrap()).with_c4w_mid(4);
+        ban.state = State::Done;
+        ban.last_board = Some(Board::from_rows(&["#........."]));
+        ban.observe(&root(&["####......"; 4], 0, 0), &rules);
+        assert!(!ban.c4w_open_now(), "中盤の C4W を外した設定では使わない");
     }
 
     #[test]
