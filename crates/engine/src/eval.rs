@@ -307,6 +307,15 @@ pub struct Weights {
     /// `t_notch_fill` は消さない手だけを見るので、消しながら壊す手には減点が無かった
     #[serde(default)]
     pub t_notch_clear: f32,
+    /// 見えているミノに T がある時に、あと少しで TSD になる溝(`shape::near_notches`。T の行に余分な空きが2マスまである形と、
+    /// できあがったくぼみ)を、TSD・TST・テトリス・パフェ以外の手で減らした1つあたり(負の数)。0 なら使わない。
+    /// 中あけの REN を撃てる形(`shape::ren_rows` が2行以上)の時と、T 以外のミノで相殺が要る時(予告がある時)は付けない。
+    /// 【2026-12-20・ユーザー「せり上がっているとはいえTSDにしなかったのはなぜ？」「TSDドネイトを数手かけてテトリス井戸にする
+    /// 意味とは？」「TSTを打ったあとのTSDを切り崩している」】実機(debug_log_20261220_083225)の1局目 412手目は、Z で屋根をかければ
+    /// 次の T で TSD を撃てる形に、T を2列消しで使った。2局目の105手目・235手目は、T の行にあと1マス空きがある形だったので、
+    /// `t_notches` では溝と数えず、Z・S で埋めていた
+    #[serde(default)]
+    pub t_near_fill: f32,
     /// 重なった T字のくぼみ(ダブルダガー)の2つ目以降1つあたり。`tsd_stock` と違い、屋根がまだ無くても数える
     pub t_dagger: f32,
     /// 予告が無く、盤面が `tsd_hold_height` 以下の時に TSD を撃った手
@@ -714,6 +723,7 @@ impl Default for Weights {
             t_notch: 0.0,
             t_notch_fill: 0.0,
             t_notch_clear: 0.0,
+            t_near_fill: 0.0,
             t_dagger: 0.0,
             tsd_low_fire: 0.0,
             tsd_counter: 0.0,
@@ -1238,6 +1248,19 @@ pub fn t_notch_clear_value(w: &Weights, before: &Board, after: &Board, loc: &Pie
     // T字の形に T を入れたのに、1列しか消えない手(空きが余分にある形も含む)
     let wasted = loc.piece == Piece::T && loc.rotation == Rotation::South && result.lines == 1;
     w.t_notch_clear * lost.max(wasted as u32) as f32
+}
+
+/// あと少しで TSD になる溝を、ほかの手で減らした点(`Weights::t_near_fill`)。`had` は置く前の溝の数(`shape::near_notches`)、
+/// `pending` は置く前に残っていた予告の行数。T が見えているか・中あけがあるかは、呼ぶ側で見て `had` を 0 にする。
+pub fn t_near_fill_value(w: &Weights, had: u32, after: &Board, piece: Piece, result: &ClearResult, pending: u32) -> f32 {
+    if w.t_near_fill == 0.0 || had == 0 || result.perfect_clear || result.lines == 4 || (result.spin == Spin::Full && result.lines >= 2) {
+        return 0.0;
+    }
+    // T を使ってしまう手は、相殺のためでも TSD のほうが多く打ち消せるので減点する
+    if pending > 0 && result.lines > 0 && piece != Piece::T {
+        return 0.0;
+    }
+    w.t_near_fill * had.saturating_sub(shape::near_notches(after)) as f32
 }
 
 /// 危ない時に、組んだ C4W の REN で消した手の点(`Weights::c4w_danger_fire`)。引数は `c4w_early_fire_value` と同じ。
@@ -1794,6 +1817,25 @@ mod tests {
         let south = PieceLocation { piece: Piece::T, rotation: Rotation::South, x: 4, y: 1 };
         assert_eq!(t_notch_clear_value(&w, &wide, &after, &south, &one, 0), -6.0, "T を1列消しに使った");
         assert_eq!(t_notch_clear_value(&Weights::default(), &slot, &broken, &east, &one, 0), 0.0, "既定では効かない");
+    }
+
+    #[test]
+    fn あと少しでtsdになる溝を埋めた手を減点する() {
+        let w = Weights { t_near_fill: -12.0, ..Weights::default() };
+        // 実機 debug_log_20261220_083225 の2局目 235手目: TST の後、左端の1マスを埋めれば TSD になる溝を S でふさいだ
+        let before = Board::from_rows(&["...####.##", "....######", "##.#######", "####.#####"]);
+        let s = Board::from_rows(&[".######.##", "##..######", "##.#######", "####.#####"]);
+        let i = Board::from_rows(&["#.........", "#.........", "#..####.##", "#...######", "##.#######", "####.#####"]);
+        let none = ClearResult::default();
+        assert_eq!(shape::near_notches(&before), 1);
+        assert_eq!(t_near_fill_value(&w, 1, &s, Piece::S, &none, 0), -12.0, "S でふさいだ");
+        assert_eq!(t_near_fill_value(&w, 1, &i, Piece::I, &none, 0), 0.0, "I で左端を埋めれば溝が残る");
+        let tsd = ClearResult { lines: 2, spin: Spin::Full, ..Default::default() };
+        assert_eq!(t_near_fill_value(&w, 1, &Board::default(), Piece::T, &tsd, 0), 0.0, "TSD で使った");
+        let two = ClearResult { lines: 2, ..Default::default() };
+        assert_eq!(t_near_fill_value(&w, 1, &Board::default(), Piece::T, &two, 3), -12.0, "T を2列消しに使った(予告があっても)");
+        assert_eq!(t_near_fill_value(&w, 1, &Board::default(), Piece::L, &two, 3), 0.0, "相殺のための消去");
+        assert_eq!(t_near_fill_value(&Weights::default(), 1, &s, Piece::S, &none, 0), 0.0, "既定では効かない");
     }
 
     #[test]

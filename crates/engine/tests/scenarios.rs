@@ -752,3 +752,52 @@ fn 低い時の重みで溝を残し短いrenと壁の穴を避ける() {
     };
     assert_eq!(side(&test), 0);
 }
+
+/// 【2026-12-20・ユーザー「TSDにしなかったのはなぜ？」「TSTを打ったあとのTSDを切り崩している」】実機(debug_log_20261220_083225、
+/// 低い時の重みを足した Birds 対 CC2)の場面。T が見えている時は、あと少しで TSD になる溝を別の手で減らさない(`Weights::t_near_fill`)
+#[test]
+fn あと少しでtsdになる溝を別の手で減らさない() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/weights/birds.toml");
+    let birds: Weights = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let old = Weights { t_notch_clear: -6.0, low_clear: -6.0, low_clear_height: 8, low_clear_keep: 5, low_tidy: 0.7, low_tidy_height: 6, ..birds };
+    let new = Weights { t_near_fill: -12.0, ..old.clone() };
+    let rules = Rules::ppt2();
+    // 1手目を置いた後に残った溝の数と、読み筋で TSD を撃つか
+    let look = |w: &Weights, me: &str, opp: &str, hold: char, queue: &str, ren: u32, b2b: bool| {
+        let board = |s: &str| Board::from_rows(&s.split('/').collect::<Vec<_>>());
+        let mut state = PlayerState::new(board(me));
+        state.consecutive_clears = ren;
+        state.back_to_back = b2b;
+        let root = Root {
+            state,
+            hold: Piece::from_char(hold),
+            queue: queue.chars().map(|c| Piece::from_char(c).unwrap()).collect(),
+            opponent: Some(tetrisai_engine::Opponent { board: board(opp), incoming: 0, gauge: 0, back_to_back: false }),
+            ..Default::default()
+        };
+        let r = search(&root, &SearchOptions { width: 64, max_depth: 6, speculate: false }, w, &rules, &|| false).unwrap();
+        let mut s = state;
+        let mut tsd = false;
+        let mut left = 0;
+        for (i, m) in r.plan.iter().enumerate() {
+            let c = s.apply(&m.placement, &rules);
+            tsd |= c.spin == Spin::Full && c.lines == 2;
+            if i == 0 {
+                left = tetrisai_engine::shape::near_notches(&s.board);
+            }
+        }
+        (left, tsd)
+    };
+    // 1局目の412手目: T を2列消しで使わず、Z を先に置いて TSD を撃つ
+    let a = |w: &Weights| {
+        look(w, "#........./##......../##......../####...###/#####.####/#####.####/#####.####/########.#/#######.##/#######.##/#####.####/#####.####/#####.####",
+            "........##/######...#/#######.##/######..##", 'Z', "TJOLIZ", 0, true)
+    };
+    assert_eq!((a(&old).1, a(&new)), (false, (1, true)));
+    // 2局目の235手目: TST の後に残った溝を S でふさがず、I で左端を埋める
+    let b = |w: &Weights| {
+        look(w, "...####.##/....######/##.#######/####.#####/####.#####/#########./#########./#########.",
+            "....##...#/..#####.##/#######..#", 'S', "IZSTLS", 1, true)
+    };
+    assert_eq!((b(&old), b(&new)), ((0, false), (1, true)));
+}

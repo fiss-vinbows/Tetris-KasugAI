@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use crate::opening::Opening;
 use crate::strategy::Strategy;
 use crate::eval::{
-    battle_value, even_low_value, lethal_ready_value, c4w_danger_fire_value, c4w_donate_fire_value, c4w_early_fire_value, c4w_fill_value, c4w_tst_value, counter_fire_value, evaluate, high_skim_value, low_clear_exempt, low_clear_value, opponent_threat, ren_potential, reward, rival_fire_value, ren_cut_value, ren_pressure, ren_short_weak, t_not_fired, t_notch_clear_value, t_notch_fill_value, tetris_wait_value, tst_t_value, tsd_fire_value, BattleContext, EvalContext, Garbage, Weights,
+    battle_value, even_low_value, lethal_ready_value, c4w_danger_fire_value, c4w_donate_fire_value, c4w_early_fire_value, c4w_fill_value, c4w_tst_value, counter_fire_value, evaluate, high_skim_value, low_clear_exempt, low_clear_value, opponent_threat, ren_potential, reward, rival_fire_value, ren_cut_value, ren_pressure, ren_short_weak, t_not_fired, t_near_fill_value, t_notch_clear_value, t_notch_fill_value, tetris_wait_value, tst_t_value, tsd_fire_value, BattleContext, EvalContext, Garbage, Weights,
 };
 use tetrisai_core::{generate_into, Board, ClearResult, Move, Piece, Placement, PlayerState, Rules, Spawn};
 
@@ -385,6 +385,17 @@ pub fn search(
                 _ => {}
             }
 
+            // あと少しで TSD になる溝(`Weights::t_near_fill`)。T が見えていて、中あけの REN を撃つ形でない時だけ数える
+            let near = if weights.t_near_fill != 0.0
+                && !root.opening.is_active()
+                && (parent.hold == Some(Piece::T) || root.queue[parent.next.min(root.queue.len())..].contains(&Piece::T))
+                && crate::shape::ren_rows(&parent.state.board) < 2
+            {
+                crate::shape::near_notches(&parent.state.board)
+            } else {
+                0
+            };
+
             // 【2026-11-08・ユーザー「はちみつ砲の2巡目を早々にあきらめた。序盤なので組み切って」】テンプレの間は、
             // 実際に置く手(根の手)に図どおりの手が1つでもあれば、図に無い手を選ばない(加点だけだと、評価の高い別の手で
             // 図から外れた: debug_log_20261108_192000 の1P 局4・2P 局6)
@@ -466,6 +477,7 @@ pub fn search(
                         + if root.no_c4w { 0.0 } else { c4w_fill_value(weights, &parent.state.board, &state.board, result.lines) }
                             + if root.opening.is_active() { 0.0 } else { t_notch_fill_value(weights, &parent.state.board, &state.board, result.lines) }
                             + if root.opening.is_active() { 0.0 } else { t_notch_clear_value(weights, &parent.state.board, &state.board, &mv.placement.location, &result, incoming_total - parent.consumed) }
+                            + t_near_fill_value(weights, near, &state.board, mv.placement.location.piece, &result, incoming_total - parent.consumed)
                             + if root.opening.is_active() { 0.0 } else { tetris_wait_value(weights, &parent.state.board, options_here[..count].iter().any(|o| o.0 == Piece::I), mv.placement.location.piece, &result, parent.state.board.max_height() + parent.risen + incoming_total - parent.consumed) }
                             + if root.no_c4w || root.opening.is_active() { 0.0 } else { c4w_early_fire_value(weights, &parent.state.board, &state.board, result.lines, parent.state.consecutive_clears, parent.risen + incoming_total - parent.consumed, battle.opponent_threat) }
                             + if root.no_c4w || root.opening.is_active() { 0.0 } else { c4w_danger_fire_value(weights, &parent.state.board, &state.board, result.lines, parent.state.consecutive_clears, parent.risen + incoming_total - parent.consumed, battle.opponent_threat) }

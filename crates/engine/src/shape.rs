@@ -96,6 +96,31 @@ pub fn t_notches(board: &Board) -> (bool, u32) {
     (!first.2, n)
 }
 
+/// あと少しで TSD になる溝の数。下の行の空きが1マス(x)だけで、その上の行の x−1〜x+1 が空き、上の行のほかの空きが2マスまでの形。
+/// `t_notches` の形(ほかの空きが無い)も数える。穴の列と余分な空きの列の上が開いていて、両肩の上が両方ふさがってはいないことを
+/// 条件にする。屋根はまだ無くてもよい。
+pub fn near_notches(board: &Board) -> u32 {
+    let open = |x: i8, y: u32| board.cols[x as usize] >> y == 0;
+    (1..board.max_height())
+        .filter(|&y| {
+            let empty = !row(board, y) & ROW_FULL;
+            let below = !row(board, y - 1) & ROW_FULL;
+            if below.count_ones() != 1 || !(3..=5).contains(&empty.count_ones()) {
+                return false;
+            }
+            let x = below.trailing_zeros() as i8;
+            if x < 1 || x > WIDTH as i8 - 2 {
+                return false;
+            }
+            let t = 0b111u16 << (x - 1);
+            empty & t == t
+                && open(x, y)
+                && (0..WIDTH as i8).all(|i| (empty & !t) & (1 << i) == 0 || open(i, y))
+                && !(board.occupied((x - 1, y as i8 + 1)) && board.occupied((x + 1, y as i8 + 1)))
+        })
+        .count() as u32
+}
+
 /// TST の溝(縦向きの T を入れると3行消える形)の、T の置き場所の一覧。
 ///
 /// 出っ張りが右の T(東向き、中心 (x, y))なら: y−1 行目と y+1 行目の空きがちょうど x の1マス、
@@ -1108,6 +1133,18 @@ mod tests {
         // 中あけの行より下(おじゃま)の穴は数えない
         let garbage = Board::from_rows(&["###....###", "#.########", "##.#######"]);
         assert_eq!(c4w_wall_holes(&garbage), 0);
+    }
+
+    #[test]
+    fn あと少しでtsdになる溝() {
+        let n = |rows: &[&str]| near_notches(&Board::from_rows(rows));
+        assert_eq!(n(&["###...####", "####.#####"]), 1, "できあがったくぼみ");
+        assert_eq!(n(&["#####....#", "#######.##", "#######.##"]), 1, "実機 12/20 2局目 105手目");
+        assert_eq!(n(&["...####.##", "....######", "##.#######"]), 1, "左端の1マスが余分に空いている");
+        assert_eq!(n(&["#####...##", "#######.##"]), 0, "右肩が埋まって T が入らない");
+        assert_eq!(n(&["####......", "#######.##"]), 0, "空きが多すぎる");
+        assert_eq!(n(&["....##....", "###...####", "####.#####"]), 0, "穴の列の上がふさがっている");
+        assert_eq!(n(&["#.........", "....######", "##.#######"]), 0, "余分な空きの上がふさがっていて埋められない");
     }
 
     #[test]
