@@ -299,6 +299,14 @@ pub struct Weights {
     /// T字のくぼみ(`shape::t_notches`)を、消さずに埋めて減らした手の、減ったくぼみ1つあたり(負の数)。
     /// 形の点(`t_notch`)だけでは、TSD でもテトリスでも最後にはくぼみが無くなるので差が付かなかった(実機の192場面)
     pub t_notch_fill: f32,
+    /// T字のくぼみ・TSD の溝(`shape::t_notches`)を、Tスピン以外の1〜3列消しで壊した手の、減った1つあたり(負の数)。
+    /// T を下向きに入れて1列だけ消した手にも、1つ分を付ける。予告がある時(相殺が要る時)は付けない。0 なら使わない。
+    /// 【2026-12-20・ユーザー「TSTを打ったあと少ないRENをつなげるためにTSDドネイトを切り崩すのはやめてください。火力が下がる上に
+    /// 消去の時間を取られます」「せっかくT字の地形があるのにTSDではなく単純に2段消しに使うのはどうかと思います」】
+    /// 実機(debug_log_20261220_080409 の2局目)の21手目で、TSD を撃てる溝に T を1列消しで使い、5回の REN(攻撃5行)にしていた。
+    /// `t_notch_fill` は消さない手だけを見るので、消しながら壊す手には減点が無かった
+    #[serde(default)]
+    pub t_notch_clear: f32,
     /// 重なった T字のくぼみ(ダブルダガー)の2つ目以降1つあたり。`tsd_stock` と違い、屋根がまだ無くても数える
     pub t_dagger: f32,
     /// 予告が無く、盤面が `tsd_hold_height` 以下の時に TSD を撃った手
@@ -315,6 +323,19 @@ pub struct Weights {
     /// `low_clear` で「低い」とみなす高さ(せり上がりを含む)
     #[serde(default)]
     pub low_clear_height: u32,
+    /// 0 でなければ、REN がこの回数以上続いている時と、中あけの REN を撃てる形(`shape::ren_rows` が2行以上)の時は、`low_clear` を
+    /// 付けない。`low_clear` を強めても、C4W の発火や長い REN の終わりを止めないようにする。
+    /// 【2026-12-20・ユーザー「盤面が低いときに整地を気にしすぎです」「30手あたりでRENにする意味が見いだせません。100手あたりも
+    /// 5RENを打ちましたが控えてください」】
+    #[serde(default)]
+    pub low_clear_keep: u32,
+    /// 読み始めの自分の高さが `low_tidy_height` 段以下の時に、穴・穴の上のブロック・行の切り替わりの点に掛ける倍率。0 なら使わない(1倍)。
+    /// 低い時に、盤面をきれいにするだけの消去や置き方を選びにくくする(2026-12-20)
+    #[serde(default)]
+    pub low_tidy: f32,
+    /// `low_tidy` で「低い」とみなす高さ
+    #[serde(default)]
+    pub low_tidy_height: u32,
     /// 盤面がとても低い(`low_single_height` 以下)・予告が無い時の、Tスピンでない単発消し1回あたり(`low_clear` に足す)。0 なら使わない。
     /// 【2026-11-14・ユーザー「パフェ後に単発消しを入れているのを修正して」】パフェの後の低い盤面で、TSD の形を作るために単発を挟んでいた
     #[serde(default)]
@@ -441,6 +462,12 @@ pub struct Weights {
     /// 【2026-11-15・ユーザー「C4Wを積み込む際に穴をあけて積み込むのはやめてください」】
     #[serde(default)]
     pub c4w_wall_hole: f32,
+    /// おじゃまより上の、左右の壁の列(0〜2・7〜9列)の穴(上にブロックがある空きマス)1つあたり。`c4w_wall_hole` と違い、
+    /// 中あけの行がまだ無い(片側だけ積んでいる)時も数える。C4W 用の重み(`c4w_open`)に入れて使う。0 なら使わない。
+    /// 【2026-12-20・ユーザー「300手あたり右端に穴が空いたC4Wを組むのはやめてください。繋がらなくなります」】
+    /// 実機(debug_log_20261220_080409 の1局目)の300手目で、反対側の壁を積む前に右端の穴をふさいでいた
+    #[serde(default)]
+    pub side_hole: f32,
     /// 左右どちらかの3列を、ほかの7列より高く積んだ1段あたり(`shape::side_lead`。`side_lead_cap` 段まで)。C4W を使える時で、
     /// まだ中あけが無い時だけ。【2026-11-15・ユーザー「左右どちらかを3列高く積んで、自分と相手の盤面に応じて C4W に移行するか
     /// 通常の火力構築かを選べるのが勝ちパターン」】
@@ -545,6 +572,8 @@ pub struct EvalContext {
     pub no_c4w: bool,
     /// 相手が次に撃てる攻撃の見積もり(`BattleContext::opponent_threat`。`c4w_safe` で使う。2026-12-14)
     pub opponent_threat: u32,
+    /// 読み始めの自分の盤面が低いか(`Weights::low_tidy` を掛ける。2026-12-20)
+    pub low: bool,
 }
 
 /// 相手の情報から作る、評価に使う値(探索の最初に1回だけ計算する)。
@@ -684,12 +713,16 @@ impl Default for Weights {
             tsd_stock: 0.0,
             t_notch: 0.0,
             t_notch_fill: 0.0,
+            t_notch_clear: 0.0,
             t_dagger: 0.0,
             tsd_low_fire: 0.0,
             tsd_counter: 0.0,
             tsd_hold_height: 8,
             low_clear: 0.0,
             low_clear_height: 0,
+            low_clear_keep: 0,
+            low_tidy: 0.0,
+            low_tidy_height: 0,
             low_single: 0.0,
             low_single_height: 0,
             counter_fire_min: 0,
@@ -725,6 +758,7 @@ impl Default for Weights {
             garbage_hole_overstack: -1.5,
             garbage_hole_cover: 0.0,
             c4w_wall_hole: 0.0,
+            side_hole: 0.0,
             side_lead: 0.0,
             side_lead_cap: 0,
             c4w_max_height: 0,
@@ -858,6 +892,9 @@ pub fn evaluate(w: &Weights, rules: &Rules, board: &Board, back_to_back: bool, c
     if w.c4w_wall_hole != 0.0 && !ctx.opening && !ctx.no_c4w && !ctx.strategy.avoids_c4w() {
         e += w.c4w_wall_hole * shape::c4w_wall_holes(board) as f32;
     }
+    if w.side_hole != 0.0 && !ctx.opening && !ctx.no_c4w && !ctx.strategy.avoids_c4w() {
+        e += w.side_hole * shape::side_holes(board) as f32;
+    }
     if !ctx.opening && !ctx.no_c4w && !ctx.strategy.avoids_c4w() && !too_high {
         if w.side_lead != 0.0 && shape::center_well_rows_connected(board) == 0 {
             let cap = if w.side_lead_cap == 0 { 3 } else { w.side_lead_cap };
@@ -939,8 +976,10 @@ pub fn evaluate(w: &Weights, rules: &Rules, board: &Board, back_to_back: bool, c
             h &= h - 1;
         }
     }
-    e += w.holes * holes as f32;
-    e += w.cell_coveredness * coveredness as f32;
+    // 低い時は整地の点を弱める(2026-12-20)
+    let tidy = if ctx.low && w.low_tidy != 0.0 { w.low_tidy } else { 1.0 };
+    e += tidy * w.holes * holes as f32;
+    e += tidy * w.cell_coveredness * coveredness as f32;
 
     // テトリスの井戸の深さ
     let (well_x, well_h, depth) = tetris_well(board);
@@ -984,7 +1023,7 @@ pub fn evaluate(w: &Weights, rules: &Rules, board: &Board, back_to_back: bool, c
     for pair in relieved.cols.windows(2) {
         transitions += (pair[0] ^ pair[1]).count_ones();
     }
-    e += w.row_transitions * transitions as f32;
+    e += tidy * w.row_transitions * transitions as f32;
 
     e
 }
@@ -1074,6 +1113,11 @@ pub fn low_clear_value(w: &Weights, result: &ClearResult, height: u32, pending: 
         v += w.low_single;
     }
     v
+}
+
+/// `low_clear_value` を付けない手か(`Weights::low_clear_keep`)。`prior` はこの手の前に続いていた消去の回数、`before` は置く前の盤面。
+pub fn low_clear_exempt(w: &Weights, prior: u32, before: &Board) -> bool {
+    w.low_clear_keep > 0 && (prior >= w.low_clear_keep || shape::ren_rows(before) >= 2)
 }
 
 /// 迎え撃ちで、大きな攻撃(Tスピン・テトリス)を撃つ時機の点(`Weights::counter_fire_min`)。`pending` は置く前の予告の行数。
@@ -1182,6 +1226,18 @@ pub fn t_notch_fill_value(w: &Weights, before: &Board, after: &Board, lines: u32
         return 0.0;
     }
     w.t_notch_fill * had.saturating_sub(shape::t_notches(after).1) as f32
+}
+
+/// T字のくぼみ・TSD の溝を、Tスピン以外の消去で壊した手の点(`Weights::t_notch_clear`)。`pending` は置く前に残っていた予告の行数。
+pub fn t_notch_clear_value(w: &Weights, before: &Board, after: &Board, loc: &PieceLocation, result: &ClearResult, pending: u32) -> f32 {
+    if w.t_notch_clear == 0.0 || pending > 0 || !(1..=3).contains(&result.lines) || result.spin == Spin::Full || result.perfect_clear {
+        return 0.0;
+    }
+    let had = shape::t_notches(before).1;
+    let lost = if had == 0 { 0 } else { had.saturating_sub(shape::t_notches(after).1) };
+    // T字の形に T を入れたのに、1列しか消えない手(空きが余分にある形も含む)
+    let wasted = loc.piece == Piece::T && loc.rotation == Rotation::South && result.lines == 1;
+    w.t_notch_clear * lost.max(wasted as u32) as f32
 }
 
 /// 危ない時に、組んだ C4W の REN で消した手の点(`Weights::c4w_danger_fire`)。引数は `c4w_early_fire_value` と同じ。
@@ -1716,6 +1772,50 @@ mod tests {
         assert_eq!(t_notch_fill_value(&w, &notch, &Board::default(), 2), 0.0, "TSD などで消した手には付けない");
         assert_eq!(t_notch_fill_value(&w, &filled, &filled, 0), 0.0, "もともとくぼみが無い");
         assert_eq!(t_notch_fill_value(&Weights::default(), &notch, &filled, 0), 0.0, "既定では効かない");
+    }
+
+    #[test]
+    fn t字のくぼみを弱い消去で壊した手を減点する() {
+        // 【2026-12-20・ユーザー「TSTを打ったあと少ないRENをつなげるためにTSDドネイトを切り崩すのはやめてください」】
+        // 実機 debug_log_20261220_080409 の2局目 21手目: TSD の溝に、T を縦に入れて1列だけ消した
+        let w = Weights { t_notch_clear: -6.0, ..Weights::default() };
+        let slot = Board::from_rows(&["##........", "###..#####", "###...####", "####.#####", "#######.##"]);
+        let broken = Board::from_rows(&["##........", "###.######", "#####.####", "#######.##"]);
+        let east = PieceLocation { piece: Piece::T, rotation: Rotation::East, x: 4, y: 2 };
+        let one = ClearResult { lines: 1, ..Default::default() };
+        assert_eq!(t_notch_clear_value(&w, &slot, &broken, &east, &one, 0), -6.0, "1列消しで溝が無くなった");
+        assert_eq!(t_notch_clear_value(&w, &slot, &broken, &east, &one, 3), 0.0, "相殺が要る時は付けない");
+        let tsd = ClearResult { lines: 2, spin: Spin::Full, ..Default::default() };
+        assert_eq!(t_notch_clear_value(&w, &slot, &Board::default(), &east, &tsd, 0), 0.0, "TSD で使った");
+        assert_eq!(t_notch_clear_value(&w, &slot, &slot, &east, &one, 0), 0.0, "ほかの行を消しただけで溝は残っている");
+        // 同じ局 340手目: 横に余分な空きがある T字の形に T を入れて、1列だけ消した
+        let wide = Board::from_rows(&["..#.......", "###...#.##", "####.#####"]);
+        let after = Board::from_rows(&["..#.......", "#######.##"]);
+        let south = PieceLocation { piece: Piece::T, rotation: Rotation::South, x: 4, y: 1 };
+        assert_eq!(t_notch_clear_value(&w, &wide, &after, &south, &one, 0), -6.0, "T を1列消しに使った");
+        assert_eq!(t_notch_clear_value(&Weights::default(), &slot, &broken, &east, &one, 0), 0.0, "既定では効かない");
+    }
+
+    #[test]
+    fn 長いrenと中あけの発火には低い時の消去の減点を付けない() {
+        let w = Weights { low_clear: -4.0, low_clear_height: 8, low_clear_keep: 5, ..Weights::default() };
+        let flat = Board::from_rows(&["########.#", "#####.####"]);
+        let well = Board::from_rows(&["###....###", "###....###", "###....###", "###...####"]);
+        assert!(!low_clear_exempt(&w, 2, &flat), "短い REN の途中");
+        assert!(low_clear_exempt(&w, 5, &flat), "長く続いた REN");
+        assert!(low_clear_exempt(&w, 0, &well), "中あけの発火");
+        assert!(!low_clear_exempt(&Weights::default(), 9, &well), "既定では今までどおり");
+    }
+
+    #[test]
+    fn 低い時は整地の点を弱める() {
+        let w = Weights { holes: -2.0, cell_coveredness: -1.0, row_transitions: -1.0, low_tidy: 0.5, low_tidy_height: 6, ..Weights::default() };
+        let rough = Board::from_rows(&["#.#.#.#...", "##.####.##"]);
+        let at = |low| evaluate(&w, &rules(), &rough, false, &EvalContext { low, ..Default::default() });
+        assert!(at(true) > at(false), "低い時は穴や段差の減点が軽い");
+        let off = Weights { low_tidy: 0.0, ..w.clone() };
+        let plain = evaluate(&off, &rules(), &rough, false, &EvalContext { low: true, ..Default::default() });
+        assert_eq!(plain, at(false), "0 なら使わない");
     }
 
     #[test]

@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use crate::opening::Opening;
 use crate::strategy::Strategy;
 use crate::eval::{
-    battle_value, even_low_value, lethal_ready_value, c4w_danger_fire_value, c4w_donate_fire_value, c4w_early_fire_value, c4w_fill_value, c4w_tst_value, counter_fire_value, evaluate, high_skim_value, low_clear_value, opponent_threat, ren_potential, reward, rival_fire_value, ren_cut_value, ren_pressure, ren_short_weak, t_not_fired, t_notch_fill_value, tetris_wait_value, tst_t_value, tsd_fire_value, BattleContext, EvalContext, Garbage, Weights,
+    battle_value, even_low_value, lethal_ready_value, c4w_danger_fire_value, c4w_donate_fire_value, c4w_early_fire_value, c4w_fill_value, c4w_tst_value, counter_fire_value, evaluate, high_skim_value, low_clear_exempt, low_clear_value, opponent_threat, ren_potential, reward, rival_fire_value, ren_cut_value, ren_pressure, ren_short_weak, t_not_fired, t_notch_clear_value, t_notch_fill_value, tetris_wait_value, tst_t_value, tsd_fire_value, BattleContext, EvalContext, Garbage, Weights,
 };
 use tetrisai_core::{generate_into, Board, ClearResult, Move, Piece, Placement, PlayerState, Rules, Spawn};
 
@@ -351,6 +351,8 @@ pub fn search(
         own_danger: root.state.board.max_height() + incoming_total,
         opponent_tetris_well: root.opponent.is_some_and(|o| crate::shape::tetris_well_rows(&o.board) >= 4),
     };
+    // 低い時は整地の点を弱める(`Weights::low_tidy`)。読みの途中で切り替わらないよう、読み始めの高さで決める
+    let low_root = root.state.board.max_height() + incoming_total <= weights.low_tidy_height;
     let mut nodes = 0u64;
     let mut moves = Vec::with_capacity(64);
 
@@ -447,7 +449,7 @@ pub fn search(
                     }
                     // 【2026-11-14・ユーザー「パフェ後に単発消しを入れているのを修正して」】低い時の小さな消去の点は、テンプレの間
                     // 以外で使う(パフェの後に次のテンプレが組めない「素の状態」でも単発を選んでいた)
-                    let low = if matches!(root.opening, Opening::Template(_)) {
+                    let low = if matches!(root.opening, Opening::Template(_)) || low_clear_exempt(weights, parent.state.consecutive_clears, &parent.state.board) {
                         0.0
                     } else {
                         low_clear_value(weights, &result, parent.state.board.max_height() + parent.risen, incoming_total - parent.consumed)
@@ -463,6 +465,7 @@ pub fn search(
                         + if root.no_c4w { 0.0 } else { ren_cut_value(weights, parent.state.consecutive_clears, result.lines, &parent.state.board, &state.board, ren_pressure(weights, incoming_total - parent.consumed, &battle)) }
                         + if root.no_c4w { 0.0 } else { c4w_fill_value(weights, &parent.state.board, &state.board, result.lines) }
                             + if root.opening.is_active() { 0.0 } else { t_notch_fill_value(weights, &parent.state.board, &state.board, result.lines) }
+                            + if root.opening.is_active() { 0.0 } else { t_notch_clear_value(weights, &parent.state.board, &state.board, &mv.placement.location, &result, incoming_total - parent.consumed) }
                             + if root.opening.is_active() { 0.0 } else { tetris_wait_value(weights, &parent.state.board, options_here[..count].iter().any(|o| o.0 == Piece::I), mv.placement.location.piece, &result, parent.state.board.max_height() + parent.risen + incoming_total - parent.consumed) }
                             + if root.no_c4w || root.opening.is_active() { 0.0 } else { c4w_early_fire_value(weights, &parent.state.board, &state.board, result.lines, parent.state.consecutive_clears, parent.risen + incoming_total - parent.consumed, battle.opponent_threat) }
                             + if root.no_c4w || root.opening.is_active() { 0.0 } else { c4w_danger_fire_value(weights, &parent.state.board, &state.board, result.lines, parent.state.consecutive_clears, parent.risen + incoming_total - parent.consumed, battle.opponent_threat) }
@@ -545,6 +548,7 @@ pub fn search(
                         strategy: root.strategy,
                         no_c4w: root.no_c4w,
                         opponent_threat: battle.opponent_threat,
+                        low: low_root,
                     };
                     let score = r
                         + evaluate(weights, rules, &state.board, state.back_to_back, &ctx)
@@ -671,8 +675,9 @@ pub fn search(
                             strategy: root.strategy,
                             no_c4w: root.no_c4w,
                             opponent_threat: battle.opponent_threat,
+                            low: low_root,
                         };
-                        let low = if matches!(root.opening, Opening::Template(_)) {
+                        let low = if matches!(root.opening, Opening::Template(_)) || low_clear_exempt(weights, node.state.consecutive_clears, &node.state.board) {
                             0.0
                         } else {
                             low_clear_value(weights, &result, node.state.board.max_height() + node.risen, incoming_total - node.consumed)
@@ -689,6 +694,7 @@ pub fn search(
                             + if root.no_c4w { 0.0 } else { c4w_fill_value(weights, &node.state.board, &state.board, result.lines) }
                             + if root.opening.is_active() { 0.0 } else { tst_t_value(weights, rules, &node.state.board, &state.board, mv.placement.location.piece, &result, node.t_spent, true) }
                             + if root.opening.is_active() { 0.0 } else { t_notch_fill_value(weights, &node.state.board, &state.board, result.lines) }
+                            + if root.opening.is_active() { 0.0 } else { t_notch_clear_value(weights, &node.state.board, &state.board, &mv.placement.location, &result, incoming_total - node.consumed) }
                             + if root.opening.is_active() { 0.0 } else { tetris_wait_value(weights, &node.state.board, (piece == Piece::I || node.hold == Some(Piece::I)), mv.placement.location.piece, &result, node.state.board.max_height() + node.risen + incoming_total - node.consumed) }
                             + if root.no_c4w || root.opening.is_active() { 0.0 } else { c4w_early_fire_value(weights, &node.state.board, &state.board, result.lines, node.state.consecutive_clears, node.risen + incoming_total - node.consumed, battle.opponent_threat) }
                             + if root.no_c4w || root.opening.is_active() { 0.0 } else { c4w_danger_fire_value(weights, &node.state.board, &state.board, result.lines, node.state.consecutive_clears, node.risen + incoming_total - node.consumed, battle.opponent_threat) }

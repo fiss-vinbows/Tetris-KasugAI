@@ -521,6 +521,21 @@ pub fn c4w_wall_holes(board: &Board) -> u32 {
         .sum()
 }
 
+/// おじゃま(`garbage_rows`)より上の、左右の壁の列(0〜2・7〜9列)の、上にマスがある空きマスの数。
+///
+/// 【2026-12-20・ユーザー「右端に穴が空いたC4Wを組むのはやめてください。繋がらなくなります」】`c4w_wall_holes` は中あけの行が
+/// できてから数えるので、片側だけ積んでいる間に作った穴を見ていなかった。
+pub fn side_holes(board: &Board) -> u32 {
+    let base = garbage_rows(board);
+    [0usize, 1, 2, 7, 8, 9]
+        .iter()
+        .map(|&x| {
+            let h = board.column_height(x);
+            h.saturating_sub(base) - (board.cols[x] >> base).count_ones()
+        })
+        .sum()
+}
+
 /// 左右どちらかの3列(0〜2列・7〜9列)を、ほかの7列より高く積んだ段数(左右の大きい方)。3列の一番低い列と、ほかの7列の
 /// 一番高い列の差。
 ///
@@ -1093,6 +1108,19 @@ mod tests {
         // 中あけの行より下(おじゃま)の穴は数えない
         let garbage = Board::from_rows(&["###....###", "#.########", "##.#######"]);
         assert_eq!(c4w_wall_holes(&garbage), 0);
+    }
+
+    #[test]
+    fn 片側だけ積んだ壁の穴も数える() {
+        // 実機 debug_log_20261220_080409 の1局目 300手目: 右端の空きの上に Z を置いた
+        let before = ["........##", "........##", ".......###", "##.#...###", "#####..###"];
+        assert_eq!(side_holes(&Board::from_rows(&before)), 0);
+        let covered = [".........#", "........##", "........#.", "........##", "........##", ".......###", "##.#...###", "#####..###"];
+        assert_eq!(side_holes(&Board::from_rows(&covered)), 1);
+        assert_eq!(c4w_wall_holes(&Board::from_rows(&covered)), 0, "中あけの行がまだ無いので数えない");
+        // おじゃまの穴と、中央の穴は数えない
+        assert_eq!(side_holes(&Board::from_rows(&["##########", "#.########", "#.########"])), 0);
+        assert_eq!(side_holes(&Board::from_rows(&["...###....", "....#....."])), 0);
     }
 
     #[test]

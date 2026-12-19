@@ -686,3 +686,69 @@ fn 配るbirdsの重みに中盤のc4wが入っている() {
     assert!(birds.ren_cut_c4w < 0.0 && birds.lethal_chunk && birds.even_low == 0.0);
     assert!(birds.c4w_open.is_some() && birds.counter.is_some());
 }
+
+/// 【2026-12-20・ユーザー】実機(debug_log_20261220_080409、Birds 対 CC2)の指摘の場面。Birds に低い時の重みを足すと、
+/// TSD の溝や T字の形を短い REN に使わず、低い時の REN を始めず、C4W の壁の右端の穴をふさがない
+#[test]
+fn 低い時の重みで溝を残し短いrenと壁の穴を避ける() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/weights/birds.toml");
+    let birds: Weights = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let with = |w: &Weights, side: f32| Weights {
+        t_notch_clear: -6.0,
+        low_clear: -6.0,
+        low_clear_height: 8,
+        low_clear_keep: 5,
+        low_tidy: 0.7,
+        low_tidy_height: 6,
+        side_hole: side,
+        ..w.clone()
+    };
+    let mut test = with(&birds, 0.0);
+    test.c4w_open = birds.c4w_open.as_ref().map(|w| Box::new(with(w, -6.0)));
+    let rules = Rules::ppt2();
+    // (自分の盤面, 相手の盤面, HOLD, 操作と NEXT, 続けて消した回数, B2B, C4W 用の重みか)
+    let first = |w: &Weights, me: &str, opp: &str, hold: char, queue: &str, ren: u32, b2b: bool, open: bool| {
+        let board = |s: &str| Board::from_rows(&s.split('/').collect::<Vec<_>>());
+        let mut state = PlayerState::new(board(me));
+        state.consecutive_clears = ren;
+        state.back_to_back = b2b;
+        let root = Root {
+            state,
+            hold: Piece::from_char(hold),
+            queue: queue.chars().map(|c| Piece::from_char(c).unwrap()).collect(),
+            opponent: Some(tetrisai_engine::Opponent { board: board(opp), incoming: 0, gauge: 0, back_to_back: false }),
+            c4w_open: open,
+            ..Default::default()
+        };
+        let r = search(&root, &SearchOptions { width: 64, max_depth: 6, speculate: false }, w, &rules, &|| false).unwrap();
+        let mut after = state;
+        let c = after.apply(&r.plan[0].placement, &rules);
+        (r.plan[0].placement, c, after.board)
+    };
+    // 2局目の21手目: T で1列だけ消して REN を続けず、TSD を撃つ
+    let tst = |w: &Weights| {
+        first(w, "##......../##......../##......../###..#####/###...####/####.#####/#######.##/######.###/######.###/######.###",
+            ".........#/........##/.......###/.......###/......####/##...#####/######.###", 'T', "SOTZLI", 1, false, false).1
+    };
+    assert_eq!((tst(&birds).lines, tst(&birds).spin), (1, Spin::None), "Birds は1列消しで REN を続ける");
+    assert_eq!((tst(&test).lines, tst(&test).spin), (2, Spin::Full), "TSD を撃つ");
+    // 2局目の340手目: T字の形に T を入れて1列だけ消さない
+    let t = |w: &Weights| {
+        first(w, "..#......./###...#.##/####.#####/########.#/.#########/.#########/.#########",
+            "...##.#.../...##.####/..########/..########/#.########/#######.##", 'T', "SZJLIS", 0, true, false)
+    };
+    assert!(t(&birds).0.location.piece == Piece::T && t(&birds).1.lines == 1);
+    assert!(t(&test).1.lines == 0 && t(&test).0.location.piece != Piece::T, "T を取っておく");
+    // 1局目の93手目: 低い時に、消すだけの REN を始めない
+    let low = |w: &Weights| {
+        first(w, "##.....###/####...###/#####..###/########.#/########.#/########.#",
+            "#....#####/###.######/###.######/########.#/########.#/########.#/########.#", 'O', "JSZILS", 1, false, true).1.lines
+    };
+    assert_eq!((low(&birds), low(&test)), (1, 0));
+    // 1局目の300手目: 右端の空きの上に置かない
+    let side = |w: &Weights| {
+        tetrisai_engine::shape::side_holes(&first(w, "........##/........##/.......###/##.#...###/#####..###",
+            "###..#..../###.##..../#####...#./######.###/######.###/######.###/#.########/#.########", 'J', "ZZIJLS", 0, true, true).2)
+    };
+    assert_eq!(side(&test), 0);
+}
