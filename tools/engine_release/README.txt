@@ -3,11 +3,12 @@ UED(Universal Engine Dock)に登録して使う、ぷよぷよテトリス2 の�
 
 中身(kasugai フォルダ)
   tetrisai-bot.exe   KasugAI 本体(Tetris Bot Protocol 対応、Windows 64ビット)
-  noel.toml          評価の重み Noel(おすすめ。開幕は TDテンプレで使う)
-  edge.toml          評価の重み Edge(ひとつ前の版のおすすめ)
-  rocbouquet.toml    評価の重み Rocbouquet(ふたつ前の版のおすすめ)
-  kain.toml          評価の重み Kain(みっつ前の版のおすすめ)
-  rydia.toml         評価の重み Rydia(よっつ前の版のおすすめ)
+  birds.toml         評価の重み Birds(おすすめ。開幕は開幕C4W か TDテンプレで使う)
+  noel.toml          評価の重み Noel(ひとつ前の版のおすすめ)
+  edge.toml          評価の重み Edge(ふたつ前の版のおすすめ)
+  rocbouquet.toml    評価の重み Rocbouquet(みっつ前の版のおすすめ)
+  kain.toml          評価の重み Kain(よっつ前の版のおすすめ)
+  rydia.toml         評価の重み Rydia(いつつ前の版のおすすめ)
   b2b.toml           評価の重み B2B 重視
   run16.toml         評価の重み 標準
   styles.toml        打ち方の名前と重みのファイルの対応
@@ -18,28 +19,30 @@ UED(Universal Engine Dock)に登録して使う、ぷよぷよテトリス2 の�
   2. UED のメイン画面で「エンジンの登録…」を押し、ゲーム種別「テトリス」を選びます。
   3. 一覧の「KasugAI」を選んで「変更…」を押し、次のように答えます。
      - 実行ファイル: kasugai フォルダの tetrisai-bot.exe
-     - 評価の重み: 「はい」を選び、kasugai フォルダの noel.toml
+     - 評価の重み: 「はい」を選び、kasugai フォルダの birds.toml
   4. 「Save」を押します。
   名前が「KasugAI」のままなので、UED の KasugAI だけの開幕の指定も、そのまま使えます。
   配布物の KasugAI に戻す時は、一覧で選んで「同梱に戻す」を押します。
 
 別の名前で足す時
-  「エンジンの登録…」の「追加…」で、実行ファイルに tetrisai-bot.exe、評価の重みに noel.toml を選びます。
-  この時は KasugAI だけの開幕の指定が使えないので、起動引数に「--opening td」のように書きます。
+  「エンジンの登録…」の「追加…」で、実行ファイルに tetrisai-bot.exe、評価の重みに birds.toml を選びます。
+  この時は KasugAI だけの開幕の指定が使えないので、起動引数に「--opening seed3」や「--opening td」のように書きます。
 
 打ち方を切り替える
   bot の --opening に「style=名前」を混ぜると、styles.toml で引いた重みを使います
-  (例: --opening td+style=noel、--opening td+style=b2b)。名前は noel・edge・rocbouquet・kain・rydia・b2b・standard です。
+  (例: --opening seed3+style=birds、--opening td+style=b2b)。名前は birds・noel・edge・rocbouquet・kain・rydia・b2b・standard です。
   styles.toml は、登録した重み(--config)と同じフォルダのものを読みます。重みは kasugai フォルダの中のものを選んでください。
 
 強さの目安(対戦シミュレーター、Cold Clear 2 の思考 100ms)
+  Birds、開幕C4W: 300局で 89.3%、開幕 TDテンプレ: 100局で 85.0%(どちらかが倒れるまで打つ条件。Cold Clear 2 が置けない手を出して
+    負けになった局を除くと 82.2% と 77.9%。下の数字とは測る条件が違うので、直接は比べられません)
   Noel、開幕 TDテンプレ: 学習室で 1000局 66.2%(引き分けは0.5点。打てるテトリスの先延ばしの減点を足す前の重み。足した後は測っていません)
   Edge、開幕 TDテンプレ: 500局で 70.0%(引き分けを除く。同じ条件で TST をすぐ撃つ縛りを外すと 71.0%。強さは同じ)
   Rocbouquet、開幕 TDテンプレ: 1000局で 74.9%(引き分けを除く。同じ条件の Kain は 74.8%。強さは同じで、TSD が1割増える)
   Kain、開幕 TDテンプレ: 1000局で 74.4%(引き分けを除く。同じ条件の Rydia は 70.9%で、差は揺れの範囲)
   Rydia、開幕 TDテンプレ: 学習室で 1000局 65.5%(引き分けは0.5点)
   B2B 重視、開幕 TDテンプレ: 64.4%(1000局、引き分けを除く)
-  実機(ぷよテト2、UED の全自動)では、Rydia が Cold Clear 2 に5勝1敗(6局)、Noel の先延ばしの減点を足す前の重みが5勝2敗(7局)でした。
+  実機(ぷよテト2、UED の全自動)では、Rydia が Cold Clear 2 に5勝1敗(6局)、Noel の先延ばしの減点を足す前の重みが5勝2敗(7局)、Birds が開幕C4W で2勝0敗(2局)でした。
 
 動作環境: Windows 10/11(64ビット)、エンジンの登録がある UED
 ソース: https://github.com/fiss-vinbows/Tetris-KasugAI

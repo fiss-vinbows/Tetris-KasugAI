@@ -675,3 +675,14 @@ fn 途中で切れる弱いrenを減らす() {
     assert_eq!(weak(&strong), 0);
     assert!(weak(&Weights { ren_short: 1000.0, ..noel }) > 0, "減点の条件が読み筋と合わない");
 }
+
+/// 配る重み birds.toml(v1.2.3)に、中盤でも C4W を組み直すための重み一式が入っている
+#[test]
+fn 配るbirdsの重みに中盤のc4wが入っている() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/weights/birds.toml");
+    let birds: Weights = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(birds.codename, "Birds");
+    assert_eq!(birds.c4w_mid_height, 4);
+    assert!(birds.ren_cut_c4w < 0.0 && birds.lethal_chunk && birds.even_low == 0.0);
+    assert!(birds.c4w_open.is_some() && birds.counter.is_some());
+}
