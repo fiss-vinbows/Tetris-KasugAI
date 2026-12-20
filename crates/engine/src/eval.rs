@@ -316,6 +316,16 @@ pub struct Weights {
     /// `t_notches` では溝と数えず、Z・S で埋めていた
     #[serde(default)]
     pub t_near_fill: f32,
+    /// 高さ + 予告が `triple_clear_height` 段以下の時に、I で3列だけ消した手1回あたり(負の数)。0 なら使わない。
+    /// `low_clear` と違い、予告がある時(相殺)にも付ける。長い REN の途中と中あけの発火(`low_clear_exempt`)には付けない。
+    /// 【2026-12-20・ユーザー「Iミノで3段消しをしているが最善であるか？」「少ないRENをつなげるためだけにテトリス消しをせずに
+    /// 3段消しをしている」】実機(debug_log_20261220_090259)の4局目650手目は、あと1行そろえればテトリスになる井戸に、3REN 目を
+    /// つなぐために I を入れた。どのミノの3列消しにも付けると、代わりに1〜2列の弱い消去が増えた
+    #[serde(default)]
+    pub triple_clear: f32,
+    /// `triple_clear` を付ける、高さ + 予告の上限
+    #[serde(default)]
+    pub triple_clear_height: u32,
     /// 重なった T字のくぼみ(ダブルダガー)の2つ目以降1つあたり。`tsd_stock` と違い、屋根がまだ無くても数える
     pub t_dagger: f32,
     /// 予告が無く、盤面が `tsd_hold_height` 以下の時に TSD を撃った手
@@ -724,6 +734,8 @@ impl Default for Weights {
             t_notch_fill: 0.0,
             t_notch_clear: 0.0,
             t_near_fill: 0.0,
+            triple_clear: 0.0,
+            triple_clear_height: 0,
             t_dagger: 0.0,
             tsd_low_fire: 0.0,
             tsd_counter: 0.0,
@@ -1123,6 +1135,15 @@ pub fn low_clear_value(w: &Weights, result: &ClearResult, height: u32, pending: 
         v += w.low_single;
     }
     v
+}
+
+/// 高くない時に、I で3列だけ消した手の点(`Weights::triple_clear`)。`height` は置く前の高さ、`pending` は残っていた予告の行数。
+pub fn triple_clear_value(w: &Weights, result: &ClearResult, piece: Piece, height: u32, pending: u32) -> f32 {
+    if piece == Piece::I && result.lines == 3 && !result.perfect_clear && height + pending <= w.triple_clear_height {
+        w.triple_clear
+    } else {
+        0.0
+    }
 }
 
 /// `low_clear_value` を付けない手か(`Weights::low_clear_keep`)。`prior` はこの手の前に続いていた消去の回数、`before` は置く前の盤面。
@@ -1817,6 +1838,20 @@ mod tests {
         let south = PieceLocation { piece: Piece::T, rotation: Rotation::South, x: 4, y: 1 };
         assert_eq!(t_notch_clear_value(&w, &wide, &after, &south, &one, 0), -6.0, "T を1列消しに使った");
         assert_eq!(t_notch_clear_value(&Weights::default(), &slot, &broken, &east, &one, 0), 0.0, "既定では効かない");
+    }
+
+    #[test]
+    fn 高くない時にiで3列だけ消した手を減点する() {
+        let w = Weights { triple_clear: -8.0, triple_clear_height: 12, ..Weights::default() };
+        let clear = |lines, spin| ClearResult { lines, spin, ..Default::default() };
+        assert_eq!(triple_clear_value(&w, &clear(3, Spin::None), Piece::I, 9, 0), -8.0);
+        assert_eq!(triple_clear_value(&w, &clear(3, Spin::None), Piece::I, 9, 3), -8.0, "相殺でも付ける");
+        assert_eq!(triple_clear_value(&w, &clear(3, Spin::None), Piece::I, 9, 4), 0.0, "高い時は付けない");
+        assert_eq!(triple_clear_value(&w, &clear(3, Spin::None), Piece::I, 7, 0), -8.0);
+        assert_eq!(triple_clear_value(&w, &clear(3, Spin::None), Piece::J, 9, 0), 0.0, "I 以外");
+        assert_eq!(triple_clear_value(&w, &clear(4, Spin::None), Piece::I, 7, 0), 0.0, "テトリス");
+        assert_eq!(triple_clear_value(&w, &clear(2, Spin::None), Piece::I, 9, 0), 0.0);
+        assert_eq!(triple_clear_value(&Weights::default(), &clear(3, Spin::None), Piece::I, 7, 0), 0.0, "既定では効かない");
     }
 
     #[test]

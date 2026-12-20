@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use crate::opening::Opening;
 use crate::strategy::Strategy;
 use crate::eval::{
-    battle_value, even_low_value, lethal_ready_value, c4w_danger_fire_value, c4w_donate_fire_value, c4w_early_fire_value, c4w_fill_value, c4w_tst_value, counter_fire_value, evaluate, high_skim_value, low_clear_exempt, low_clear_value, opponent_threat, ren_potential, reward, rival_fire_value, ren_cut_value, ren_pressure, ren_short_weak, t_not_fired, t_near_fill_value, t_notch_clear_value, t_notch_fill_value, tetris_wait_value, tst_t_value, tsd_fire_value, BattleContext, EvalContext, Garbage, Weights,
+    battle_value, even_low_value, lethal_ready_value, c4w_danger_fire_value, c4w_donate_fire_value, c4w_early_fire_value, c4w_fill_value, c4w_tst_value, counter_fire_value, evaluate, high_skim_value, low_clear_exempt, low_clear_value, opponent_threat, ren_potential, reward, rival_fire_value, ren_cut_value, ren_pressure, ren_short_weak, t_not_fired, t_near_fill_value, t_notch_clear_value, t_notch_fill_value, tetris_wait_value, triple_clear_value, tst_t_value, tsd_fire_value, BattleContext, EvalContext, Garbage, Weights,
 };
 use tetrisai_core::{generate_into, Board, ClearResult, Move, Piece, Placement, PlayerState, Rules, Spawn};
 
@@ -464,6 +464,7 @@ pub fn search(
                         0.0
                     } else {
                         low_clear_value(weights, &result, parent.state.board.max_height() + parent.risen, incoming_total - parent.consumed)
+                            + triple_clear_value(weights, &result, mv.placement.location.piece, parent.state.board.max_height() + parent.risen, incoming_total - parent.consumed)
                     };
                     let mut r = parent.reward
                         + low

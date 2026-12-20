@@ -801,3 +801,33 @@ fn あと少しでtsdになる溝を別の手で減らさない() {
     };
     assert_eq!((b(&old), b(&new)), ((0, false), (1, true)));
 }
+
+/// 【2026-12-20・ユーザー「少ないRENをつなげるためだけにテトリス消しをせずに3段消しをしている」】実機(debug_log_20261220_090259 の
+/// 4局目650手目、BirdsTest2 対 CC2)。あと1行そろえればテトリスになる井戸に、3REN 目をつなぐために I を入れない(`Weights::triple_clear`)
+#[test]
+fn 短いrenをつなぐためにiで3列だけ消さない() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/weights/birds.toml");
+    let birds: Weights = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let old = Weights { t_notch_clear: -6.0, low_clear: -6.0, low_clear_height: 8, low_clear_keep: 5, low_tidy: 0.7, low_tidy_height: 6, t_near_fill: -12.0, ..birds };
+    let new = Weights { triple_clear: -12.0, triple_clear_height: 12, ..old.clone() };
+    let rules = Rules::ppt2();
+    let board = |s: &str| Board::from_rows(&s.split('/').collect::<Vec<_>>());
+    let lines = |w: &Weights| {
+        let mut state = PlayerState::new(board(".....#..../....##..../###.####../#########./#########./#########./######.###/######.###/######.###"));
+        state.consecutive_clears = 3;
+        let root = Root {
+            state,
+            hold: Some(Piece::I),
+            // 実機では、一番新しい NEXT が届く前の5個で決めていた
+            queue: vec![Piece::O, Piece::I, Piece::T, Piece::Z, Piece::J],
+            opponent: Some(tetrisai_engine::Opponent { board: board(".....##.##/#.....####/##...#####/##...#####/##.#######/##.#######"), incoming: 0, gauge: 0, back_to_back: false }),
+            ..Default::default()
+        };
+        let r = search(&root, &SearchOptions { width: 64, max_depth: 6, speculate: false }, w, &rules, &|| false).unwrap();
+        let mut s = state;
+        r.plan.iter().map(|m| s.apply(&m.placement, &rules).lines).collect::<Vec<_>>()
+    };
+    assert_eq!(lines(&old)[0], 3, "I で3列消していた");
+    let plan = lines(&new);
+    assert!(plan[0] == 0 && plan.contains(&4) && !plan.contains(&3), "1行そろえてテトリスを撃つ: {plan:?}");
+}
