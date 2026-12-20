@@ -579,6 +579,11 @@ pub struct Weights {
     /// Cold Clear 2 相手(倒すまで打つ)で 4 段にすると、開幕C4W 78.8% → 91.5%(200局)・TD の開幕 49.5% → 77.5%(100局)。6段は開幕C4W で上がらなかった
     #[serde(default)]
     pub c4w_mid_height: u32,
+    /// 中盤の C4W を組み始める、相手の高さの下限(0 なら制限しない)。相手の盤面が分からない時は制限しない。`OpeningTracker::with_c4w_mid_opponent`
+    /// 【2026-12-20・ユーザー「負け方を調べる」】実機59局で中盤に C4W を組んだ117回のうち、60手以内の勝ちは相手が7段以下でも8段以上でも
+    /// 約25%だったが、負けは7段以下で53回中6回・8段以上で64回中1回だった。低い相手はすぐ TSD やパフェを撃て、こちらが積んで高い間に受ける
+    #[serde(default)]
+    pub c4w_mid_opponent: u32,
 }
 
 /// 盤面の評価に渡す、局面ごとの値。
@@ -815,6 +820,7 @@ impl Default for Weights {
             counter: None,
             c4w_open: None,
             c4w_mid_height: 0,
+            c4w_mid_opponent: 0,
         }
     }
 }

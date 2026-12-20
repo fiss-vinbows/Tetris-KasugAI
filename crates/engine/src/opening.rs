@@ -1180,6 +1180,8 @@ pub struct OpeningTracker {
     c4w_mid: bool,
     /// 中盤でも C4W を組み始める自分の高さの上限(`Weights::c4w_mid_height`。0 なら組み始めない。`with_c4w_mid`)
     c4w_mid_height: u32,
+    /// 中盤の C4W を組み始める相手の高さの下限(`Weights::c4w_mid_opponent`。0 なら制限しない)
+    c4w_mid_opponent: u32,
     /// 相手が C4W の局でパフェの後は素の打ち方にする(`Weights::after_pc_vs_c4w_plain`。`with_after_pc_vs_c4w`)
     after_pc_vs_c4w_plain: bool,
     /// この局で相手の C4W を見た(`note_opponent`)
@@ -1216,6 +1218,7 @@ impl OpeningTracker {
             c4w_open: None,
             c4w_mid: false,
             c4w_mid_height: 0,
+            c4w_mid_opponent: 0,
             after_pc_vs_c4w_plain: false,
             opponent_c4w: false,
             plain_after_pc: false,
@@ -1245,6 +1248,12 @@ impl OpeningTracker {
     /// 中盤でも C4W を組み始める自分の高さの上限(`Weights::c4w_mid_height`。0 なら組み始めない)
     pub fn with_c4w_mid(mut self, height: u32) -> Self {
         self.c4w_mid_height = height;
+        self
+    }
+
+    /// 中盤の C4W を組み始める相手の高さの下限(`Weights::c4w_mid_opponent`。0 なら制限しない)
+    pub fn with_c4w_mid_opponent(mut self, height: u32) -> Self {
+        self.c4w_mid_opponent = height;
         self
     }
 
@@ -1471,6 +1480,7 @@ impl OpeningTracker {
             && !board.is_empty()
             && root.state.consecutive_clears == 0
             && root.incoming.iter().all(|g| g.lines == 0)
+            && root.opponent.as_ref().is_none_or(|o| o.board.max_height() >= self.c4w_mid_opponent)
             && !self.bans_c4w()
         {
             self.c4w_open = Some((0, 0));
@@ -1781,6 +1791,18 @@ pub(crate) mod tests {
         assert!(t.c4w_open_now(), "低くて予告も無ければ中盤でも組み始める");
         t.observe(&root(&["####......"; 10], 0, 0), &rules);
         assert!(!t.c4w_open_now(), "中あけが無いまま高くなったらあきらめる");
+        // 相手が低い時は組み始めない(`c4w_mid_opponent`)
+        let start = |least: u32, opponent: Option<usize>| {
+            let mut t = OpeningTracker::with_mode(1, OpeningMode::Seed3).with_c4w_mid(4).with_c4w_mid_opponent(least);
+            t.observe(&root(&[], 0, 0), &rules);
+            t.observe(&root(&["####......"; 9], 5, 0), &rules);
+            t.observe(&root(&["#####....."; 9], 0, 0), &rules);
+            let mut r = root(&["#####....."; 4], 0, 0);
+            r.opponent = opponent.map(|h| crate::Opponent { board: Board::from_rows(&vec!["#........."; h]), incoming: 0, gauge: 0, back_to_back: false });
+            t.observe(&r, &rules);
+            t.c4w_open_now()
+        };
+        assert_eq!((start(8, Some(7)), start(8, Some(8)), start(8, None), start(0, Some(2))), (false, true, true, true));
         let mut ban = OpeningTracker::with_mode(1, OpeningMode::parse("td+no_mid_c4w").unwrap()).with_c4w_mid(4);
         ban.state = State::Done;
         ban.last_board = Some(Board::from_rows(&["#........."]));

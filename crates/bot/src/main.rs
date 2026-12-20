@@ -132,6 +132,7 @@ fn main() {
             .with_td_pick(weights.td_pick)
             .with_free_pc(weights.td_free_pc)
             .with_c4w_mid(weights.c4w_mid_height)
+            .with_c4w_mid_opponent(weights.c4w_mid_opponent)
     });
     let mut bag_counter = BagCounter::default();
     let observe = |opening: &mut Option<OpeningTracker>, root: &mut Root| {

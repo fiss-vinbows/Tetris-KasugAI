@@ -87,6 +87,7 @@ impl Engine {
                         .with_td_pick(weights.td_pick)
                         .with_free_pc(weights.td_free_pc)
                         .with_c4w_mid(weights.c4w_mid_height)
+                        .with_c4w_mid_opponent(weights.c4w_mid_opponent)
                 });
                 if let Some(model) = az {
                     let mut az = AzAgent::new(agent, model, rules.clone(), label).expect("ネットワークを読めない");
