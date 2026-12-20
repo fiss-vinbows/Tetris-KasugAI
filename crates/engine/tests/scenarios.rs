@@ -864,3 +864,19 @@ fn 長いrenをまだ消せるうちに切らない() {
     assert_eq!(lines(&test, 12), 1, "I を窪みへ落として続ける");
     assert_eq!(lines(&test, 2), lines(&birds, 2), "短い REN には効かない");
 }
+
+/// 配る重み garruk.toml(v1.2.4)に、実機で見つかった癖の直しが3つの重みすべてに入っている
+#[test]
+fn 配るgarrukの重みに実機の癖の直しが入っている() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/weights/garruk.toml");
+    let garruk: Weights = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(garruk.codename, "Garruk");
+    assert_eq!((garruk.c4w_mid_height, garruk.c4w_mid_opponent), (4, 0));
+    let open = garruk.c4w_open.as_deref().unwrap();
+    let counter = garruk.counter.as_deref().unwrap();
+    for w in [&garruk, open, counter] {
+        assert!(w.ren_cut_on < 0.0 && w.ren_cut_on_min == 7 && w.mid_air_stop <= -100.0);
+        assert!(w.pc_guard < 0.0 && w.pc_guard_height == 7);
+    }
+    assert!(open.low_clear < 0.0 && open.side_hole < 0.0);
+}

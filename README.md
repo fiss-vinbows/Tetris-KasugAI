@@ -43,6 +43,18 @@
 target/release/tetrisai-arena.exe --games 256 --a-weights config/weights/b2b.toml --a-opening td --block-margin 1 --timed --threads 12
 ```
 
+### Garruk
+
+`garruk` は、Birds に、実機で見つかった癖の直しを足した重みです(2026-12-20、v1.2.4)。
+
+- **長い REN を切らない**: 7回以上続いている REN を、まだ消せる手があるうちに切る手を減点します(`ren_cut_on`)
+- **空中で止める手を使わない**: ソフトドロップの途中で止めて横へ入れる手は、実機で置きミスになったことがあるので使いません(`mid_air_stop`)
+- **C4W の組み方**: C4W を組む間の重みに、低い時の弱い消去の減点(`low_clear`)、壁の穴の減点(`side_hole`)、相手がパフェを狙える時の警戒(`pc_guard`)を足しました
+
+対戦シミュレーターでの勝率は、まだ測っていません。実機(ぷよテト2、UED の全自動、開幕 `td`、相手は Cold Clear 2)では、`pc_guard` を足す前の重みで 10勝2敗、置きミス 0回(2,775手)でした。
+
+開幕は `td` で使います(`--opening td+style=garruk`)。
+
 ### Birds
 
 `birds` は、Noel に次の評価を足した重みです(2026-12-19、v1.2.3)。
@@ -182,7 +194,7 @@ target/release/tetrisai-bot.exe --config config/weights/run16.toml --opening no_
 
 `--opening` の値は `default`・`random`・`no_c4w`(開幕C4Wを除く)・`td`・`tsd`・`seed3`・`pco`(開幕パフェ)・`ban_c4w`(開幕も中盤も C4W を組まない。相手の C4W には早撃ちで答える)です。
 
-細かく選ぶ時は「`td+tsd+seed3+pco`」のように開幕を `+` でつなぎます(対局ごとに均等に選ぶ。`pco` は組める見込みがあれば先に狙う。何も選ばない時は `plain`)。`no_mid_c4w` を足すと中盤も C4W を使いません(開幕C4W を選んだ局を除く)。`style=名前` を足すと、`--config` と同じフォルダの `styles.toml` で引いた重み(`standard` は run16、`b2b` は B2B 重視、`rydia` は Rydia、`kain` は Kain、`rocbouquet` は Rocbouquet、`edge` は Edge、`noel` は Noel、`birds` は Birds)を `--config` の代わりに読みます(例: `--opening td+tsd+no_mid_c4w+style=b2b`)。ほかのオプションは `crates/bot/src/main.rs` の先頭に書いてあります。
+細かく選ぶ時は「`td+tsd+seed3+pco`」のように開幕を `+` でつなぎます(対局ごとに均等に選ぶ。`pco` は組める見込みがあれば先に狙う。何も選ばない時は `plain`)。`no_mid_c4w` を足すと中盤も C4W を使いません(開幕C4W を選んだ局を除く)。`style=名前` を足すと、`--config` と同じフォルダの `styles.toml` で引いた重み(`standard` は run16、`b2b` は B2B 重視、`rydia` は Rydia、`kain` は Kain、`rocbouquet` は Rocbouquet、`edge` は Edge、`noel` は Noel、`birds` は Birds、`garruk` は Garruk)を `--config` の代わりに読みます(例: `--opening td+tsd+no_mid_c4w+style=b2b`)。ほかのオプションは `crates/bot/src/main.rs` の先頭に書いてあります。
 
 [UED](https://github.com/fiss-vinbows/Universal_Engine_Dock) には KasugAI の bot と重みが同梱されています。新しい版は [Releases](https://github.com/fiss-vinbows/Tetris-KasugAI/releases) に、UED に登録して使う思考エンジンとして置いています(v1.0.0 から。それより前は TBA のプラグインでした)。zip の中の README.txt の手順で、UED の「エンジンの登録…」から同梱の KasugAI を差し替えます。配布物は `python tools/package_engine.py <版> <コードネーム>` で作ります。
 
@@ -201,6 +213,7 @@ target/release/tetrisai-bot.exe --config config/weights/run16.toml --opening no_
 | `config/weights/edge.toml` | Edge(Rocbouquet + TST を撃てる時はすぐ撃つ。開幕 `td` で使う。v1.2.1 のおすすめ) |
 | `config/weights/noel.toml` | Noel(Edge に C4W の安全度・開幕の見通し・井戸とテトリスの先延ばしの評価を足して学習。開幕 `td` で使う。v1.2.2 のおすすめ) |
 | `config/weights/birds.toml` | Birds(Noel に中盤でも C4W を組み直す仕組みなどを足したもの。開幕 `seed3` か `td` で使う。v1.2.3 のおすすめ) |
+| `config/weights/garruk.toml` | Garruk(Birds に、長い REN を切らないなど、実機で見つかった癖の直しを足したもの。開幕 `td` で使う。v1.2.4 のおすすめ) |
 
 古い重みも、調べた時の記録として残しています。どれが何かは各ファイルの先頭にあります。
 
