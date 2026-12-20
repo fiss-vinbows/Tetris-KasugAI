@@ -134,6 +134,15 @@ pub struct Weights {
     /// 相手がおとなしいと `ren_cut_calm` で切る手の減点が無くなり、後の TSD のほうが高く見えていた
     #[serde(default)]
     pub ren_cut_c4w: f32,
+    /// まだ消せる手があるのに、`ren_cut_on_min` 回以上続いた REN を切った手の、切らなければ送れた REN の攻撃1行あたりの点(負の数)。0 なら使わない。
+    /// 中あけが残っているかは見ない(`ren_cut`・`ren_cut_c4w` は中あけの行が残っている間だけ効く)。
+    /// 【2026-12-20・ユーザー「C4Wを消化した後もRENがつながるはずなのにRENを切ったような挙動が見られました」】実機の71手目で、12回続けて
+    /// 消した後、I を窪みへ落とせば5行送れたのに Z を置いて切った。C4W を撃ち終えた後の掘る REN には切る減点が無かった
+    #[serde(default)]
+    pub ren_cut_on: f32,
+    /// `ren_cut_on` で数える、続けて消した回数の下限(0 なら 7)
+    #[serde(default)]
+    pub ren_cut_on_min: u32,
     /// 自分の盤面が `even_low_height` 段以下の時、予告を受け終えた後のマスの数が奇数になる局面の点(負の数)。0 なら使わない。
     /// パフェはマスが偶数の時だけ取れ、マスの偶奇はミノやライン消去では変わらず、奇数行のおじゃまを受けた時だけ変わる(1行9マス)。
     /// 奇数なら奇数行を受けて偶数にし、偶数なら奇数行を受けないように打ち消す手を選ばせる。
@@ -695,6 +704,8 @@ impl Default for Weights {
             spawn_margin: 0,
             ren_cut: 0.0,
             ren_cut_c4w: 0.0,
+            ren_cut_on: 0.0,
+            ren_cut_on_min: 0,
             even_low: 0.0,
             even_low_height: 0,
             ren_cut_calm: false,
@@ -1324,6 +1335,11 @@ pub fn ren_cut_value(w: &Weights, prior: u32, lines: u32, before: &Board, board:
     // C4W を撃っている途中なら、相手がおとなしくても切らない
     let firing = if w.ren_cut_c4w != 0.0 && prior >= 3 && shape::ren_rows(before) >= 3 { w.ren_cut_c4w } else { 0.0 };
     cut.min(firing)
+}
+
+/// 長い REN を切る手の減点(`Weights::ren_cut_on`)を付ける場面か。`prior` は続けて消した回数。
+pub fn ren_cut_on_applies(w: &Weights, prior: u32) -> bool {
+    w.ren_cut_on != 0.0 && prior >= if w.ren_cut_on_min == 0 { 7 } else { w.ren_cut_on_min }
 }
 
 /// 低い時に、自分のマスの数を偶数に保つための点(`Weights::even_low`)。`root_height` は読み始めの自分の高さ、

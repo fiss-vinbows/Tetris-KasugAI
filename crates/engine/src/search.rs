@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use crate::opening::Opening;
 use crate::strategy::Strategy;
 use crate::eval::{
-    battle_value, even_low_value, lethal_ready_value, c4w_danger_fire_value, c4w_donate_fire_value, c4w_early_fire_value, c4w_fill_value, c4w_tst_value, counter_fire_value, evaluate, high_skim_value, low_clear_exempt, low_clear_value, opponent_threat, ren_potential, reward, rival_fire_value, ren_cut_value, ren_pressure, ren_short_weak, t_not_fired, t_near_fill_value, t_notch_clear_value, t_notch_fill_value, tetris_wait_value, triple_clear_value, tst_t_value, tsd_fire_value, BattleContext, EvalContext, Garbage, Weights,
+    battle_value, even_low_value, lethal_ready_value, c4w_danger_fire_value, c4w_donate_fire_value, c4w_early_fire_value, c4w_fill_value, c4w_tst_value, counter_fire_value, evaluate, high_skim_value, low_clear_exempt, low_clear_value, opponent_threat, ren_potential, reward, rival_fire_value, ren_cut_on_applies, ren_cut_value, ren_pressure, ren_short_weak, t_not_fired, t_near_fill_value, t_notch_clear_value, t_notch_fill_value, tetris_wait_value, triple_clear_value, tst_t_value, tsd_fire_value, BattleContext, EvalContext, Garbage, Weights,
 };
 use tetrisai_core::{generate_into, Board, ClearResult, Move, Piece, Placement, PlayerState, Rules, Spawn};
 
@@ -419,6 +419,20 @@ pub fn search(
                         moves.iter().any(|mv| is_tst(&parent.state, mv, rules))
                     }
                 });
+            // 長い REN の途中で、まだ消せる手があるのに切る手の減点(`Weights::ren_cut_on`)。失う行数は次の REN の攻撃で見る
+            let cut_on = if ren_cut_on_applies(weights, parent.state.consecutive_clears)
+                && !root.opening.is_active()
+                && options_here[..count].iter().any(|&(piece, _, _)| {
+                    generate_safe(&parent.state.board, piece, spawn, weights.spawn_margin, &mut moves);
+                    moves.iter().any(|mv| {
+                        let mut s = parent.state;
+                        s.apply(&mv.placement, rules).lines > 0
+                    })
+                }) {
+                weights.ren_cut_on * rules.combo_attack(parent.state.consecutive_clears) as f32
+            } else {
+                0.0
+            };
             for &(piece, hold, next) in &options_here[..count] {
                 generate_safe(&parent.state.board, piece, spawn, weights.spawn_margin, &mut moves);
                 for mv in &moves {
@@ -504,6 +518,9 @@ pub fn search(
                             r += weights.ren_short * parent.weak as f32;
                         }
                         r += c4w_tst_value(weights, &parent.state.board, &state.board, result.lines);
+                    }
+                    if result.lines == 0 {
+                        r += cut_on;
                     }
                     r += prior;
                     // 序盤のテンプレ: 図どおりの手に加点する。消した後は、消した回数が TEMPLATE_CLEARS に届くまで続ける

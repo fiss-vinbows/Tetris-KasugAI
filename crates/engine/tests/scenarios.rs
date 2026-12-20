@@ -831,3 +831,36 @@ fn 短いrenをつなぐためにiで3列だけ消さない() {
     let plan = lines(&new);
     assert!(plan[0] == 0 && plan.contains(&4) && !plan.contains(&3), "1行そろえてテトリスを撃つ: {plan:?}");
 }
+
+/// 【2026-12-20・ユーザー「C4Wを消化した後もRENがつながるはずなのにRENを切ったような挙動が見られました」】実機(debug_log_20261220_154745 の
+/// 71手目、Birds 対 CC2)の場面。C4W を撃ち終えて12回続けて消した後、まだ消せる手があるなら切らない(`Weights::ren_cut_on`)
+#[test]
+fn 長いrenをまだ消せるうちに切らない() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/weights/birds.toml");
+    let birds: Weights = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let test = Weights { ren_cut_on: -6.0, ren_cut_on_min: 7, ..birds.clone() };
+    let board = |s: &str| Board::from_rows(&s.split('/').collect::<Vec<_>>());
+    let lines = |w: &Weights, ren: u32| {
+        let mut state = PlayerState::new(board(
+            "##.....###/######.###/#######.##/#######.##/#######.##/###.######/######.###/######.###/.#########/######.###/#######.##/########.#/########.#/########.#",
+        ));
+        state.consecutive_clears = ren;
+        let root = Root {
+            state,
+            hold: Piece::from_char('Z'),
+            queue: "IJSLZO".chars().map(|c| Piece::from_char(c).unwrap()).collect(),
+            opponent: Some(tetrisai_engine::Opponent {
+                board: board("..##.....#/#####.#.##/#######.##/######.###/#####.####/#####.####/#.########/#.########/########.#/#####.####/######.###/######.###/######.###/######.###"),
+                incoming: 0,
+                gauge: 0,
+                back_to_back: false,
+            }),
+            ..Default::default()
+        };
+        let r = search(&root, &SearchOptions { width: 256, max_depth: 6, speculate: false }, w, &Rules::ppt2(), &|| false).unwrap();
+        state.apply(&r.plan[0].placement, &Rules::ppt2()).lines
+    };
+    assert_eq!(lines(&birds, 12), 0, "減点なしでは実機と同じく Z を置いて切る");
+    assert_eq!(lines(&test, 12), 1, "I を窪みへ落として続ける");
+    assert_eq!(lines(&test, 2), lines(&birds, 2), "短い REN には効かない");
+}
