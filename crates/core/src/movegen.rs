@@ -187,7 +187,7 @@ thread_local! {
     static SCRATCH: RefCell<Scratch> = RefCell::new(Scratch::new());
 }
 
-/// `board` に `piece` を置ける配置をすべて返す。出現位置がふさがっていれば空(負け)。
+/// `board` に `piece` を置ける配置をすべて返す。出現位置がふさがっていれば1行上に出し、そこもふさがっていれば空(負け)。
 pub fn generate(board: &Board, piece: Piece, spawn: Spawn) -> Vec<Move> {
     let mut out = Vec::new();
     generate_into(board, piece, spawn, &mut out);
@@ -200,10 +200,14 @@ pub fn generate_into(board: &Board, piece: Piece, spawn: Spawn, out: &mut Vec<Mo
     SCRATCH.with(|s| search(board, piece, spawn, &mut s.borrow_mut(), out));
 }
 
-fn search(board: &Board, piece: Piece, spawn: Spawn, s: &mut Scratch, out: &mut Vec<Move>) {
+fn search(board: &Board, piece: Piece, mut spawn: Spawn, s: &mut Scratch, out: &mut Vec<Move>) {
     let map = CollisionMap::new(board, piece);
+    // ぷよテト2 は、出現位置がふさがっているとミノを1行上に出す(実機のログで確認。2026-12-21)
     if map.obstructed(0, spawn.x, spawn.y) {
-        return;
+        spawn.y += 1;
+        if map.obstructed(0, spawn.x, spawn.y) {
+            return;
+        }
     }
     let Scratch { best, touched, locks, touched_locks, buckets } = s;
     let max_bucket = std::cell::Cell::new(0usize);
@@ -393,10 +397,16 @@ mod tests {
     }
 
     #[test]
-    fn 出現位置がふさがっていれば手はない() {
+    fn 出現位置がふさがっていれば1行上に出る() {
+        // ふだんの出現位置(実機と同じ y=19)がふさがっていても、1行上から横へ動かして低い所に置ける
+        let spawn = Spawn { x: 4, y: 19 };
         let mut board = Board::new();
-        board.cols[4] = 1 << 20;
-        assert!(generate(&board, Piece::T, Spawn::default()).is_empty());
+        board.cols[4] = 1 << 19;
+        let moves = generate(&board, Piece::T, spawn);
+        assert!(moves.iter().any(|m| m.placement.location.cells().iter().all(|&(_, y)| y < 2)));
+        // 1行上もふさがっていれば負け
+        board.cols[4] = 1 << 19 | 1 << 20;
+        assert!(generate(&board, Piece::T, spawn).is_empty());
     }
 
     #[test]
