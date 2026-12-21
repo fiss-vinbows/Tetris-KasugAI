@@ -448,6 +448,11 @@ pub struct Weights {
     /// 【2026-12-03・ユーザー「組みにいく仕組みから」】
     #[serde(default)]
     pub slot_relief: bool,
+    /// true なら、穴・被さり・行の切り替わりを、撃てる TSD の溝(`tslot` で見つかるもの)に T を入れて消した後の盤面で数える。
+    /// false だと、溝の屋根の下が穴として減点され、溝を作る手が損になる(実機では T が来た時に溝がある割合が
+    /// KasugAI 2割・CC2 と lemon-tea-2 は6〜7割。2026-12-21)
+    #[serde(default)]
+    pub tslot_fired: bool,
     /// 屋根まで置いた C-spin の骨組み(あとは上から埋めるだけで TST → TSD が入る形。`shape::c_spin_roof`)がある盤面。
     /// 0 でなければ、骨組みの T を入れる空き(屋根の下)を穴として数えない。
     /// 【2026-12-07・ユーザー「TST→TSD の C-Spin まで読めるようにして。屋根を作る読みだけを入れた方がいいかもしれません」】
@@ -786,6 +791,7 @@ impl Default for Weights {
             c_spin: 0.0,
             imperial_cross: 0.0,
             slot_relief: false,
+            tslot_fired: false,
             c_spin_roof: 0.0,
             well_edge: 0.0,
             well_second: 0.0,
@@ -978,6 +984,7 @@ pub fn evaluate(w: &Weights, rules: &Rules, board: &Board, back_to_back: bool, c
 
     // T溝: 見つかった溝に T を入れたと仮定し、消える行数で点を付ける(2行以上消えるなら消して次を探す)
     let mut b = *board;
+    let mut fired = false;
     for _ in 0..t_available {
         let Some(loc) = tslot_left(&b).or_else(|| tslot_right(&b)) else { break };
         let mut filled = b;
@@ -987,17 +994,21 @@ pub fn evaluate(w: &Weights, rules: &Rules, board: &Board, back_to_back: bool, c
         if lines > 1 {
             filled.remove_lines(filled.full_lines());
             b = filled;
+            fired = true;
         }
     }
+    let fired = fired && w.tslot_fired;
+    let base = if fired { &b } else { board };
 
     // 穴と、穴の上に被さったマス(slot_relief なら、回して入れられる溝に T を置いた盤面で数える)
-    let mut relieved = if w.slot_relief { shape::fill_spin_slots(board, rules.spawn()) } else { *board };
+    let mut relieved = if w.slot_relief { shape::fill_spin_slots(base, rules.spawn()) } else { *base };
     // C-spin の骨組みの点と、屋根の下の T の空きを穴として数えない盤面
     if w.c_spin_roof != 0.0 {
         if let Some(roof) = shape::c_spin_roof(board, rules.spawn()) {
             e += w.c_spin_roof;
+            // TSD を撃った後の盤面で数える時は、行がずれるので空きの分は引かない
             for (x, y) in roof.open {
-                if board.column_height(x as usize) as i8 > y + 1 {
+                if !fired && board.column_height(x as usize) as i8 > y + 1 {
                     relieved.cols[x as usize] |= 1 << y;
                 }
             }
@@ -1660,6 +1671,20 @@ mod tests {
         let with = evaluate(&w, &rules(), &board, false, &EvalContext { t_available: 1, ..Default::default() });
         let without = evaluate(&w, &rules(), &board, false, &EvalContext::default());
         assert!((with - without - w.tslot[2]).abs() < 1e-5, "TSD の溝は tslot[2] の点");
+    }
+
+    #[test]
+    fn tslot_firedならtsdの溝を穴として減点しない() {
+        let board = Board::from_rows(&["##........", "#...######", "##.#######"]);
+        let ctx = EvalContext { t_available: 1, ..Default::default() };
+        // 溝の点と高さを除き、穴・被さり・行の切り替わりだけを比べる
+        let zero = Weights { tslot: [0.0; 4], height: 0.0, tetris_well_depth: 0.0, ..Weights::default() };
+        let fired = Weights { tslot_fired: true, ..zero.clone() };
+        let gain = evaluate(&fired, &rules(), &board, false, &ctx) - evaluate(&zero, &rules(), &board, false, &ctx);
+        assert!(gain > -zero.holes, "屋根の下の穴の分より多く戻る: {gain}");
+        // T が来ない時は、今までどおり穴として数える
+        let none = EvalContext::default();
+        assert_eq!(evaluate(&fired, &rules(), &board, false, &none), evaluate(&zero, &rules(), &board, false, &none));
     }
 
     #[test]
