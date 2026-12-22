@@ -6,6 +6,7 @@
 //! または w高さ:点 で、打てるテトリスの先延ばしの減点(tetris_wait_height・tetris_wait)だけを変える
 //! または r点:高さ:点で、途中で切れる REN の減点(ren_short・ren_short_height)と C4W 中の TST の溝の減点(c4w_tst)だけを変える
 //! または p点:高さ で、相手のパフェへの警戒(pc_guard・pc_guard_height)だけを変える
+//! または x名前=値&名前[添字]=値… で、最上位(ふだん)の重みを自由に変える(例 xren_short=-4&normal_clears[1]=-6)
 //! または t点(最後に r を付ければ C-spin の骨組みも)で、TST の T を発火だけに使う減点(tst_t_only・tst_t_roof)だけを変える
 //! 環境変数 DEEP_PC=手:行数 なら、その手で相手がパフェを打ち(行数 0 なら空振り)、その後の相手の盤面は空になる
 //! 先頭に f を付けた設定(f0 など)は、飛んでいる途中のおじゃま(DEEP_FLIGHT 手。既定 0)を見せる。付けなければ届くまで見せない
@@ -163,6 +164,19 @@ fn main() {
             if let Some(rest) = s.strip_prefix('p') {
                 let (p, h) = rest.split_once(':').unwrap();
                 return Weights { pc_guard: p.parse().unwrap(), pc_guard_height: h.parse().unwrap(), ..base.clone() };
+            }
+            if let Some(rest) = s.strip_prefix('x') {
+                let mut v = toml::Value::try_from(&base).unwrap();
+                for kv in rest.split('&').filter(|kv| !kv.is_empty()) {
+                    let (k, x) = kv.split_once('=').unwrap();
+                    let x: f64 = x.parse().unwrap();
+                    let slot = match k.split_once('[') {
+                        Some((name, i)) => &mut v[name][i.trim_end_matches(']').parse::<usize>().unwrap()],
+                        None => &mut v[k],
+                    };
+                    *slot = if slot.is_integer() { toml::Value::Integer(x as i64) } else { toml::Value::Float(x) };
+                }
+                return v.try_into().unwrap();
             }
             if let Some(rest) = s.strip_prefix('r') {
                 let v: Vec<f32> = rest.split(':').map(|x| x.parse().unwrap()).collect();
