@@ -30,7 +30,8 @@ impl Rng {
 /// 1回の結果: 生き残ったか・送った行数(相殺を含む)・テトリスの数・最後の高さ・B2B を切った数・
 /// 2〜6回で切れた REN の数・7回以上続いた REN の数・T スピン2列以上の数・かかった時間(ms。1手 250 + 消去の演出 600)
 /// できた TST の溝・そのうち直前の7手以内に T を発火以外に置いたもの・溝がある時に T を発火以外に置いた手・撃った TST
-type Out = (bool, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32);
+/// 続けて: Tスピンでない1列消しのうち前後に消去の無いもの(単発の1消し)・I の3列消し(2026-12-22)
+type Out = (bool, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32);
 
 #[allow(clippy::too_many_arguments)]
 fn run(line: &str, w: &Weights, rules: &Rules, seed: u64, hands: usize, garbage: (usize, u32), first: bool, flight: u32, seen: bool) -> Out {
@@ -48,7 +49,9 @@ fn run(line: &str, w: &Weights, rules: &Rules, seed: u64, hands: usize, garbage:
         (a.parse::<usize>().unwrap(), b.parse::<u32>().unwrap())
     });
     let mut bag: Vec<Piece> = Vec::new();
-    let mut out: Out = (true, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    let mut out: Out = (true, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    // 前の手が Tスピンでない1列消しで、その前に消去が無かった(この手で消さなければ単発の1消し)
+    let mut lone_single = false;
     let mut last_t = usize::MAX;
     let mut chain = 0;
     let mut pending = 0u32;
@@ -103,6 +106,11 @@ fn run(line: &str, w: &Weights, rules: &Rules, seed: u64, hands: usize, garbage:
             out.9 += 1;
             out.10 += (last_t != usize::MAX && n - last_t <= 6) as u32;
         }
+        out.14 += (r.lines == 3 && c.mv.placement.location.piece == Piece::I) as u32;
+        if r.lines == 0 && lone_single {
+            out.13 += 1;
+        }
+        lone_single = chain == 0 && r.lines == 1 && r.spin == tetrisai_core::Spin::None;
         if r.lines > 0 {
             chain += 1;
         } else {
@@ -242,8 +250,9 @@ fn main() {
             stat(&|r| rate(&r[k])).0, dr.0, dr.1
         );
         println!(
-            "             TST の溝 {:.3} うち T を使った {:.3} 溝がある時の T の無駄 {:.3} 撃った TST {:.3}",
-            stat(&|r| r[k].9 as f64).0, stat(&|r| r[k].10 as f64).0, stat(&|r| r[k].11 as f64).0, stat(&|r| r[k].12 as f64).0
+            "             TST の溝 {:.3} うち T を使った {:.3} 溝がある時の T の無駄 {:.3} 撃った TST {:.3} 単発の1消し {:.2} I の3消し {:.2}",
+            stat(&|r| r[k].9 as f64).0, stat(&|r| r[k].10 as f64).0, stat(&|r| r[k].11 as f64).0, stat(&|r| r[k].12 as f64).0,
+            stat(&|r| r[k].13 as f64).0, stat(&|r| r[k].14 as f64).0
         );
     }
 }
