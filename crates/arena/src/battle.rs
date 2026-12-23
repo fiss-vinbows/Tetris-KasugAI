@@ -480,13 +480,28 @@ impl Player {
             n => n,
         };
         let mut rose = false;
+        // このせり上がりで直前に上げた行の穴の列(`hole_change_chance` の時だけ使う)
+        let mut last_hole: Option<usize> = None;
         while budget > 0 {
             let Some(front) = self.incoming.front_mut() else { break };
             if front.delay > 0 {
                 break;
             }
             let n = front.lines.min(budget);
-            let overflow = if rules.garbage.hole_changes_within_attack {
+            let overflow = if rules.garbage.hole_change_chance > 0.0 {
+                // せり上がり1回ごとに最初の列を選び、続く行は一定の確率で別の列に変える(実機に合わせる。2026-12-23)
+                let mut overflow = false;
+                for _ in 0..n {
+                    let hole = match last_hole {
+                        None => self.hole_rng.gen_range(0..WIDTH),
+                        Some(h) if self.hole_rng.gen::<f32>() < rules.garbage.hole_change_chance => (h + self.hole_rng.gen_range(1..WIDTH)) % WIDTH,
+                        Some(h) => h,
+                    };
+                    overflow |= self.state.board.add_garbage(1, hole);
+                    last_hole = Some(hole);
+                }
+                overflow
+            } else if rules.garbage.hole_changes_within_attack {
                 let mut overflow = false;
                 for _ in 0..n {
                     let hole = self.hole_rng.gen_range(0..WIDTH);
@@ -595,17 +610,30 @@ mod tests {
     }
 
     #[test]
-    fn おじゃまの穴の列は行ごとに半分ほどの確率で変わる() {
-        // 2026-11-09: 実機の盤面では、同じ穴の列が続く行数が1行ごとに約半分になる
-        let (mut p, _) = player(Board::new(), &[Piece::O]);
-        p.receive(40, &rules());
-        p.incoming.front_mut().unwrap().delay = 0;
-        p.rise(&rules()).unwrap();
-        let h = holes(&p.state.board, 40);
-        let changes = h.windows(2).filter(|w| w[0] != w[1]).count();
-        assert!((8..=30).contains(&changes), "穴の列が変わった回数 {changes}: {h:?}");
-        // 確率 1 なら攻撃の中は同じ列
+    fn おじゃまの穴の列は行ごとに3割の確率で変わる() {
+        // 2026-12-23: 実機の1つの攻撃の中では、1行ごとに 30.1±0.5% で別の列に変わる。同じ手で上がる別の攻撃との切れ目でも同じ
+        let r = rules();
+        assert_eq!(r.garbage.hole_change_chance, 0.3);
+        let (mut inside, mut between, mut fresh, mut last) = (0, 0, 0, None);
+        for seed in 0..2000 {
+            let mut p = Player::new(&mut PieceSequence::new(1), seed);
+            for lines in [5, 5] {
+                p.receive(lines, &r);
+                p.incoming.back_mut().unwrap().delay = 0;
+            }
+            p.rise(&r).unwrap();
+            let h = holes(&p.state.board, 10);
+            inside += h.windows(2).enumerate().filter(|(i, w)| *i != 4 && w[0] != w[1]).count();
+            between += (h[4] != h[5]) as usize;
+            fresh += last.is_some_and(|l| l != h[9]) as usize;
+            last = Some(h[0]);
+        }
+        assert!((4600..5000).contains(&inside), "攻撃の中で変わった回数 {inside}(16000か所)");
+        assert!((530..670).contains(&between), "攻撃の切れ目で変わった回数 {between}(2000か所)");
+        assert!((1750..1850).contains(&fresh), "別のせり上がりとの間で変わった回数 {fresh}(1999か所)");
+        // 以前の決め方(攻撃ごと): 確率 1 なら攻撃の中は同じ列
         let mut same = rules();
+        same.garbage.hole_change_chance = 0.0;
         same.garbage.hole_keep_chance = 1.0;
         let (mut q, _) = player(Board::new(), &[Piece::O]);
         q.receive(10, &same);
