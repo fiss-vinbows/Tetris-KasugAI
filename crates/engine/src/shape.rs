@@ -24,6 +24,34 @@ fn row(board: &Board, y: u32) -> u16 {
     r
 }
 
+/// 中あけの行(左右の3列ずつが埋まり、中央4列がすべて空いている行)のビット列。
+#[inline]
+fn center_mask(board: &Board) -> u64 {
+    let c = &board.cols;
+    c[0] & c[1] & c[2] & c[7] & c[8] & c[9] & !(c[3] | c[4] | c[5] | c[6])
+}
+
+/// 一番下の中あけの行。
+#[inline]
+fn lowest_center_row(board: &Board) -> Option<u32> {
+    let m = center_mask(board);
+    (m != 0).then(|| m.trailing_zeros())
+}
+
+/// 空きがちょうど1マス・2マス・3マスの行のビット列(10列の空きを、行ごとに2ビットの桁で同時に足す)。
+#[inline]
+fn empty_counts(board: &Board) -> (u64, u64, u64) {
+    let (mut one, mut two, mut over) = (0u64, 0u64, 0u64);
+    for &c in &board.cols {
+        let e = !c;
+        let carry = one & e;
+        one ^= e;
+        over |= two & carry;
+        two ^= carry;
+    }
+    (one & !two & !over, two & !one & !over, one & two & !over)
+}
+
 /// TSD の溝(南向きの T を入れると2行消える形)の、T の中心 (x, y) の一覧。
 ///
 /// 条件: y 行目の空きがちょうど x−1〜x+1 の3マス、y−1 行目の空きがちょうど x の1マス、
@@ -31,24 +59,20 @@ fn row(board: &Board, y: u32) -> u16 {
 /// 盤面のどこにあってもよいので、中あけの上に渡したミノの上の溝(空中TSD)も見つかる。
 /// 入れ方(屋根の下へ回転で届くか)までは確かめない。
 pub fn tsd_slots(board: &Board) -> Vec<(i8, i8)> {
-    let top = board.max_height();
+    let (one, _, three) = empty_counts(board);
     let mut slots = Vec::new();
-    let mut below = row(board, 0);
-    for y in 1..top {
-        let here = row(board, y);
-        let empty = !here & ROW_FULL;
-        let empty_below = !below & ROW_FULL;
-        if empty.count_ones() == 3 && empty_below.count_ones() == 1 {
-            let x = empty_below.trailing_zeros() as i8;
-            if x >= 1 && x <= WIDTH as i8 - 2 && empty == 0b111u16 << (x - 1) {
-                let roof = board.occupied((x - 1, y as i8 + 1)) || board.occupied((x + 1, y as i8 + 1));
-                if roof {
-                    slots.push((x, y as i8));
-                }
-            }
-        }
-        below = here;
+    if three & (one << 1) == 0 {
+        return slots;
     }
+    let c = &board.cols;
+    for x in 1..WIDTH - 1 {
+        let mut m = three & ((one & !c[x]) << 1) & !(c[x - 1] | c[x] | c[x + 1]) & ((c[x - 1] | c[x + 1]) >> 1);
+        while m != 0 {
+            slots.push((x as i8, m.trailing_zeros() as i8));
+            m &= m - 1;
+        }
+    }
+    slots.sort_unstable_by_key(|s| s.1);
     slots
 }
 
@@ -57,23 +81,23 @@ pub fn tsd_slots(board: &Board) -> Vec<(i8, i8)> {
 /// `tsd_slots` と違い、屋根がまだ無い形も見つける。ほかのマスはどちらの行も埋まっていて、穴の列の上が開いていること、
 /// 両肩の上が両方ふさがってはいないこと(T が入れない)を条件にする。
 fn top_notch(board: &Board) -> Option<(i8, i8, bool)> {
-    let top = board.max_height();
-    for y in (1..top).rev() {
-        let empty = !row(board, y) & ROW_FULL;
-        let below = !row(board, y - 1) & ROW_FULL;
-        if empty.count_ones() != 3 || below.count_ones() != 1 {
-            continue;
-        }
-        let x = below.trailing_zeros() as i8;
-        if x < 1 || x > WIDTH as i8 - 2 || empty != 0b111u16 << (x - 1) || board.cols[x as usize] >> y != 0 {
-            continue;
-        }
-        let (left, right) = (board.occupied((x - 1, y as i8 + 1)), board.occupied((x + 1, y as i8 + 1)));
-        if !(left && right) {
-            return Some((x, y as i8, left || right));
+    let (one, _, three) = empty_counts(board);
+    if three & (one << 1) == 0 {
+        return None;
+    }
+    let c = &board.cols;
+    let mut best: Option<(i8, i8)> = None;
+    for x in 1..WIDTH - 1 {
+        let open = !0u64 << (64 - c[x].leading_zeros());
+        let m = three & ((one & !c[x]) << 1) & !(c[x - 1] | c[x] | c[x + 1]) & !((c[x - 1] & c[x + 1]) >> 1) & open;
+        if m != 0 {
+            let y = 63 - m.leading_zeros() as i8;
+            if best.is_none_or(|b| b.1 < y) {
+                best = Some((x as i8, y));
+            }
         }
     }
-    None
+    best.map(|(x, y)| (x, y, board.occupied((x - 1, y + 1)) || board.occupied((x + 1, y + 1))))
 }
 
 /// T字のくぼみの数え上げ。(今あるくぼみに屋根がまだ無いか, 続けて TSD を撃てるくぼみの重なりの数(3つまで))。
@@ -129,24 +153,32 @@ pub fn near_notches(board: &Board) -> u32 {
 /// 斜め4マスがすべて埋まり、回転で入れれば必ず Tスピン(TST)になる。入れ方(回転で届くか)までは確かめない。
 /// CC2 譲りの `tslot` は横向きの T しか見ないので、TST の溝は見つけられない。
 pub fn tst_slots(board: &Board) -> Vec<PieceLocation> {
-    let top = board.max_height();
+    let (one, two, _) = empty_counts(board);
     let mut slots = Vec::new();
-    for y in 1..top {
-        let (lo, mid, hi) = (!row(board, y - 1) & ROW_FULL, !row(board, y) & ROW_FULL, !row(board, y + 1) & ROW_FULL);
-        if lo.count_ones() != 1 || lo != hi || mid.count_ones() != 2 {
+    if (one << 1) & (one >> 1) & two == 0 {
+        return slots;
+    }
+    let c = &board.cols;
+    for x in 0..WIDTH {
+        let o = one & !c[x];
+        let m = (o << 1) & (o >> 1) & two & !c[x] & !(c[x] >> 2);
+        if m == 0 {
             continue;
         }
-        let x = lo.trailing_zeros() as i8;
-        if board.occupied((x, y as i8 + 2)) {
-            continue; // 入口がふさがっている
-        }
-        for (dx, rotation) in [(1i8, Rotation::East), (-1, Rotation::West)] {
-            let nub = x + dx;
-            if (0..WIDTH as i8).contains(&nub) && mid == lo | 1 << nub {
-                slots.push(PieceLocation::new(Piece::T, rotation, x, y as i8));
+        let mut add = |mut m: u64, rotation: Rotation| {
+            while m != 0 {
+                slots.push(PieceLocation::new(Piece::T, rotation, x as i8, m.trailing_zeros() as i8));
+                m &= m - 1;
             }
+        };
+        if x + 1 < WIDTH {
+            add(m & !c[x + 1], Rotation::East);
+        }
+        if x > 0 {
+            add(m & !c[x - 1], Rotation::West);
         }
     }
+    slots.sort_unstable_by_key(|s| s.y);
     slots
 }
 
@@ -411,7 +443,7 @@ pub fn fill_spin_slots(board: &Board, spawn: Spawn) -> Board {
 
 /// 中あけの行(左右の3列ずつが埋まり、中央4列がすべて空いている行)の数。REN に使える行の目安。
 pub fn center_well_rows(board: &Board) -> u32 {
-    (0..board.max_height()).filter(|&y| row(board, y) == SIDES).count() as u32
+    center_mask(board).count_ones()
 }
 
 /// テトリス用の井戸の深さ: ある列だけが空いた行(9マス埋まった行)が、その列の一番上のマスの上から続く行数の、列ごとの最大。
@@ -430,7 +462,7 @@ pub fn tetris_well_rows(board: &Board) -> u32 {
 
 /// 盤面の一番下から続く、9マス埋まった行(おじゃまの形の行)の数。せり上がったおじゃまの段数の目安。
 pub fn garbage_rows(board: &Board) -> u32 {
-    (0..board.max_height()).take_while(|&y| row(board, y).count_ones() == WIDTH as u32 - 1).count() as u32
+    empty_counts(board).0.trailing_ones()
 }
 
 /// 中あけの、一番下の中あけの行から上へ途切れずに続く行の数(壁が埋まりきっていない行で止める)。REN でつながる行の数。
@@ -438,9 +470,8 @@ pub fn garbage_rows(board: &Board) -> u32 {
 /// 【2026-11-14・ユーザー「C4Wを積む際に穴をあけて積み上げたため途中でRENがつながらなくなることがある」】`center_well_rows` は
 /// 穴のある壁の行より上の中あけの行も数えるので、穴をふさいで上に積むと点が増え、REN がその行で切れていた。
 pub fn center_well_rows_connected(board: &Board) -> u32 {
-    let height = board.max_height();
-    let Some(start) = (0..height).find(|&y| row(board, y) == SIDES) else { return 0 };
-    (start..height).take_while(|&y| row(board, y) == SIDES).count() as u32
+    let m = center_mask(board);
+    if m == 0 { 0 } else { (m >> m.trailing_zeros()).trailing_ones() }
 }
 
 /// 中あけの種(タネ)のマス数: 中央4列が空いた一番下の行より下にある、中央4列のマスの数。
@@ -452,18 +483,14 @@ pub fn center_well_rows_connected(board: &Board) -> u32 {
 /// 右の列にかけると中央に3マス)。左右が埋まってからでは、中央のマス数の4で割った余りが変わらないので作れない。
 pub fn center_well_seed(board: &Board) -> u32 {
     // 中あけがあれば、そのすぐ下だけを見る(下にせり上がったおじゃまを種に数えない。2026-11-05)
-    if let Some(start) = (0..board.max_height()).find(|&y| row(board, y) == SIDES) {
-        return seed_below(board, start).0;
+    let m = center_mask(board);
+    if m != 0 {
+        return seed_below(board, m.trailing_zeros()).0;
     }
-    let mut seed = 0;
-    for y in 0..=board.max_height() {
-        let center = row(board, y) & CENTER;
-        if center == 0 {
-            break;
-        }
-        seed += center.count_ones();
-    }
-    seed
+    // 中央4列がすべて空いた一番下の行より下の、中央4列のマス
+    let center = &board.cols[3..=6];
+    let below = (1u64 << (!center.iter().fold(0, |a, &c| a | c)).trailing_zeros()) - 1;
+    center.iter().map(|&c| (c & below).count_ones()).sum()
 }
 
 /// `start` 行のすぐ下の、左右が埋まり中央が埋まりきっていない行(2行まで)の (中央のマス数, 行数)。
@@ -496,17 +523,14 @@ fn seed_below(board: &Board, start: u32) -> (u32, u32) {
 /// 4マスを消す)。余り3(種3)なら、ミノを入れるたびに1行ずつ消えて全部の行で REN が続く。ほかの余りでは
 /// 途中で REN が切れやすいので、余り1・2は4分の3、余り0(種0)は半分に見積もる(大まかな目安)。
 pub fn ren_rows(board: &Board) -> u32 {
-    let height = board.max_height();
     // 【2026-11-05・ユーザー「せり上がると C4W を消化せず通常形に戻す」】中央に穴のあるおじゃまがせり上がると、それを種と数えて
     // 3行目で打ち切り、行数が0になっていた。中央4列がすべて空いた一番下の行から数え、種はそのすぐ下の2行までを見る
-    let Some(start) = (0..height).find(|&y| row(board, y) == SIDES) else { return 0 };
-    let mut empty_rows = 0;
-    for y in start..height {
-        if row(board, y) != SIDES {
-            break;
-        }
-        empty_rows += 1;
+    let m = center_mask(board);
+    if m == 0 {
+        return 0;
     }
+    let start = m.trailing_zeros();
+    let empty_rows = (m >> start).trailing_ones();
     let (seed, seed_rows) = seed_below(board, start);
     let rows = seed_rows + empty_rows;
     match seed % 4 {
@@ -522,8 +546,7 @@ pub fn ren_rows(board: &Board) -> u32 {
 /// 空きマスが中央4列だけにある行(中あけの上からミノが届く)を数える。空きマスが左右の壁の列にある行(壁にふさがれて届かない)か、
 /// 埋まりきった行で止める。中あけの行が無ければ 0。
 pub fn c4w_dig_rows(board: &Board) -> u32 {
-    let height = board.max_height();
-    let Some(start) = (0..height).find(|&y| row(board, y) == SIDES) else { return 0 };
+    let Some(start) = lowest_center_row(board) else { return 0 };
     let (_, seed_rows) = seed_below(board, start);
     (0..start - seed_rows)
         .rev()
@@ -585,26 +608,27 @@ pub fn side_lead(board: &Board) -> u32 {
 /// 中央4列にあると 0 を返し、その下のおじゃまの左右の穴(中央の穴の行を消すと次に開ける穴)を見ていなかった。
 /// 穴が中央4列にあるおじゃまの行は飛ばし、その下で最初に穴が左右の列にある行の穴を数える。
 pub fn garbage_hole_overstack(board: &Board) -> u32 {
-    let height = board.max_height();
-    let Some(start) = (0..height).find(|&y| row(board, y) == SIDES) else { return 0 };
-    let top = (start..height).take_while(|&y| row(board, y) == SIDES).last().map_or(start, |y| y + 1);
-    let Some(hole) = (0..start)
-        .rev()
-        .map(|y| row(board, y))
-        .filter(|r| r.count_ones() == WIDTH as u32 - 1)
-        .map(|r| (!r & ROW_FULL).trailing_zeros() as usize)
-        .find(|&x| !(3..=6).contains(&x))
-    else {
+    let m = center_mask(board);
+    if m == 0 {
         return 0;
-    };
+    }
+    let start = m.trailing_zeros();
+    let top = start + (m >> start).trailing_ones();
+    // 中あけより下の、空きが左右の列の1マスだけの行のうち一番上
+    let c = &board.cols;
+    let holes = empty_counts(board).0 & ((1u64 << start) - 1) & !(c[0] & c[1] & c[2] & c[7] & c[8] & c[9]);
+    if holes == 0 {
+        return 0;
+    }
+    let y = 63 - holes.leading_zeros();
+    let hole = [0, 1, 2, 7, 8, 9].into_iter().find(|&x| c[x] >> y & 1 == 0).unwrap();
     let neighbors: [usize; 2] = match hole {
         0 => [1, 2],
         1 => [0, 2],
         2 => [0, 1],
         7 => [8, 9],
         8 => [7, 9],
-        9 => [7, 8],
-        _ => return 0,
+        _ => [7, 8],
     };
     let base = neighbors.iter().map(|&x| board.column_height(x)).max().unwrap().max(top);
     board.column_height(hole).saturating_sub(base)
@@ -697,7 +721,7 @@ pub fn c4w_rows_with_donate(board: &Board) -> u32 {
 
 /// 種3の空きが真ん中2列(x=4・5)にある形か(S・Z を縦に置けば C4W の中の TSD ドネイトが作れる。`c4w_donate`)。
 pub fn c4w_seed_mid(board: &Board) -> bool {
-    let Some(start) = (0..board.max_height()).find(|&y| row(board, y) == SIDES) else { return false };
+    let Some(start) = lowest_center_row(board) else { return false };
     if start == 0 || seed_below(board, start) != (3, 1) {
         return false;
     }
@@ -707,7 +731,7 @@ pub fn c4w_seed_mid(board: &Board) -> bool {
 
 /// 一番下の中あけの行より上に、TSD の溝があるか(空中TSD)。
 pub fn has_air_tsd(board: &Board) -> usize {
-    let Some(lowest_well) = (0..board.max_height()).find(|&y| row(board, y) == SIDES) else { return 0 };
+    let Some(lowest_well) = lowest_center_row(board) else { return 0 };
     tsd_slots(board).iter().filter(|&&(_, y)| (y as u32) > lowest_well + 1).count()
 }
 
@@ -778,6 +802,227 @@ pub fn spawn_danger(board: &Board) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ビット演算にする前の計算(行ごとに数える)。同じ答えになるかを確かめる
+    fn tsd_slots_slow(board: &Board) -> Vec<(i8, i8)> {
+        let top = board.max_height();
+        let mut slots = Vec::new();
+        let mut below = row(board, 0);
+        for y in 1..top {
+            let here = row(board, y);
+            let empty = !here & ROW_FULL;
+            let empty_below = !below & ROW_FULL;
+            if empty.count_ones() == 3 && empty_below.count_ones() == 1 {
+                let x = empty_below.trailing_zeros() as i8;
+                if x >= 1 && x <= WIDTH as i8 - 2 && empty == 0b111u16 << (x - 1) {
+                    let roof = board.occupied((x - 1, y as i8 + 1)) || board.occupied((x + 1, y as i8 + 1));
+                    if roof {
+                        slots.push((x, y as i8));
+                    }
+                }
+            }
+            below = here;
+        }
+        slots
+    }
+
+    fn top_notch_slow(board: &Board) -> Option<(i8, i8, bool)> {
+        let top = board.max_height();
+        for y in (1..top).rev() {
+            let empty = !row(board, y) & ROW_FULL;
+            let below = !row(board, y - 1) & ROW_FULL;
+            if empty.count_ones() != 3 || below.count_ones() != 1 {
+                continue;
+            }
+            let x = below.trailing_zeros() as i8;
+            if x < 1 || x > WIDTH as i8 - 2 || empty != 0b111u16 << (x - 1) || board.cols[x as usize] >> y != 0 {
+                continue;
+            }
+            let (left, right) = (board.occupied((x - 1, y as i8 + 1)), board.occupied((x + 1, y as i8 + 1)));
+            if !(left && right) {
+                return Some((x, y as i8, left || right));
+            }
+        }
+        None
+    }
+
+    fn tst_slots_slow(board: &Board) -> Vec<PieceLocation> {
+        let top = board.max_height();
+        let mut slots = Vec::new();
+        for y in 1..top {
+            let (lo, mid, hi) = (!row(board, y - 1) & ROW_FULL, !row(board, y) & ROW_FULL, !row(board, y + 1) & ROW_FULL);
+            if lo.count_ones() != 1 || lo != hi || mid.count_ones() != 2 {
+                continue;
+            }
+            let x = lo.trailing_zeros() as i8;
+            if board.occupied((x, y as i8 + 2)) {
+                continue; // 入口がふさがっている
+            }
+            for (dx, rotation) in [(1i8, Rotation::East), (-1, Rotation::West)] {
+                let nub = x + dx;
+                if (0..WIDTH as i8).contains(&nub) && mid == lo | 1 << nub {
+                    slots.push(PieceLocation::new(Piece::T, rotation, x, y as i8));
+                }
+            }
+        }
+        slots
+    }
+
+    fn center_well_rows_slow(board: &Board) -> u32 {
+        (0..board.max_height()).filter(|&y| row(board, y) == SIDES).count() as u32
+    }
+
+    fn garbage_rows_slow(board: &Board) -> u32 {
+        (0..board.max_height()).take_while(|&y| row(board, y).count_ones() == WIDTH as u32 - 1).count() as u32
+    }
+
+    fn center_well_rows_connected_slow(board: &Board) -> u32 {
+        let height = board.max_height();
+        let Some(start) = (0..height).find(|&y| row(board, y) == SIDES) else { return 0 };
+        (start..height).take_while(|&y| row(board, y) == SIDES).count() as u32
+    }
+
+    fn center_well_seed_slow(board: &Board) -> u32 {
+        // 中あけがあれば、そのすぐ下だけを見る(下にせり上がったおじゃまを種に数えない。2026-11-05)
+        if let Some(start) = (0..board.max_height()).find(|&y| row(board, y) == SIDES) {
+            return seed_below(board, start).0;
+        }
+        let mut seed = 0;
+        for y in 0..=board.max_height() {
+            let center = row(board, y) & CENTER;
+            if center == 0 {
+                break;
+            }
+            seed += center.count_ones();
+        }
+        seed
+    }
+
+    fn ren_rows_slow(board: &Board) -> u32 {
+        let height = board.max_height();
+        // 【2026-11-05・ユーザー「せり上がると C4W を消化せず通常形に戻す」】中央に穴のあるおじゃまがせり上がると、それを種と数えて
+        // 3行目で打ち切り、行数が0になっていた。中央4列がすべて空いた一番下の行から数え、種はそのすぐ下の2行までを見る
+        let Some(start) = (0..height).find(|&y| row(board, y) == SIDES) else { return 0 };
+        let mut empty_rows = 0;
+        for y in start..height {
+            if row(board, y) != SIDES {
+                break;
+            }
+            empty_rows += 1;
+        }
+        let (seed, seed_rows) = seed_below(board, start);
+        let rows = seed_rows + empty_rows;
+        match seed % 4 {
+            3 => rows,
+            0 => rows / 2,
+            _ => rows * 3 / 4,
+        }
+    }
+
+    fn garbage_hole_overstack_slow(board: &Board) -> u32 {
+        let height = board.max_height();
+        let Some(start) = (0..height).find(|&y| row(board, y) == SIDES) else { return 0 };
+        let top = (start..height).take_while(|&y| row(board, y) == SIDES).last().map_or(start, |y| y + 1);
+        let Some(hole) = (0..start)
+            .rev()
+            .map(|y| row(board, y))
+            .filter(|r| r.count_ones() == WIDTH as u32 - 1)
+            .map(|r| (!r & ROW_FULL).trailing_zeros() as usize)
+            .find(|&x| !(3..=6).contains(&x))
+        else {
+            return 0;
+        };
+        let neighbors: [usize; 2] = match hole {
+            0 => [1, 2],
+            1 => [0, 2],
+            2 => [0, 1],
+            7 => [8, 9],
+            8 => [7, 9],
+            9 => [7, 8],
+            _ => return 0,
+        };
+        let base = neighbors.iter().map(|&x| board.column_height(x)).max().unwrap().max(top);
+        board.column_height(hole).saturating_sub(base)
+    }
+
+    fn c4w_seed_mid_slow(board: &Board) -> bool {
+        let Some(start) = (0..board.max_height()).find(|&y| row(board, y) == SIDES) else { return false };
+        if start == 0 || seed_below(board, start) != (3, 1) {
+            return false;
+        }
+        let empty = !row(board, start - 1) & CENTER;
+        empty == 1 << 4 || empty == 1 << 5
+    }
+
+    fn has_air_tsd_slow(board: &Board) -> usize {
+        let Some(lowest_well) = (0..board.max_height()).find(|&y| row(board, y) == SIDES) else { return 0 };
+        tsd_slots_slow(board).iter().filter(|&&(_, y)| (y as u32) > lowest_well + 1).count()
+    }
+
+    fn c4w_dig_rows_slow(board: &Board) -> u32 {
+        let height = board.max_height();
+        let Some(start) = (0..height).find(|&y| row(board, y) == SIDES) else { return 0 };
+        let (_, seed_rows) = seed_below(board, start);
+        (0..start - seed_rows)
+            .rev()
+            .map(|y| !row(board, y) & ROW_FULL)
+            .take_while(|&empty| empty != 0 && empty & !CENTER == 0)
+            .count() as u32
+    }
+
+    #[test]
+    fn ビット演算でも前の計算と同じ() {
+        let mut s = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move |n: u64| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s % n
+        };
+        let mut found = [0u32; 6];
+        for i in 0..60000 {
+            let mut b = Board::new();
+            // おじゃまの行・中あけ・T の溝を混ぜる
+            let mut y = 0;
+            while y < 3 + next(14) {
+                let row: u16 = match next(6) {
+                    0 | 1 => ROW_FULL & !(1 << next(10)),
+                    2 => SIDES,
+                    3 => ROW_FULL & !(0b111 << next(8)),
+                    4 => ROW_FULL & !(0b11 << next(9)),
+                    _ => next(1024) as u16,
+                };
+                let again = if next(3) == 0 { 2 } else { 1 };
+                for _ in 0..again {
+                    for x in 0..WIDTH {
+                        b.cols[x] |= (row as u64 >> x & 1) << y;
+                    }
+                    y += 1;
+                }
+            }
+            if i % 4 == 0 {
+                b.cols[next(10) as usize] ^= 1 << next(16);
+            }
+            b.clear_full_lines();
+            let name = b.to_rows().join("\n");
+            assert_eq!(tsd_slots(&b), tsd_slots_slow(&b), "\n{name}");
+            assert_eq!(top_notch(&b), top_notch_slow(&b), "\n{name}");
+            assert_eq!(tst_slots(&b), tst_slots_slow(&b), "\n{name}");
+            assert_eq!(center_well_rows(&b), center_well_rows_slow(&b), "\n{name}");
+            assert_eq!(garbage_rows(&b), garbage_rows_slow(&b), "\n{name}");
+            assert_eq!(center_well_rows_connected(&b), center_well_rows_connected_slow(&b), "\n{name}");
+            assert_eq!(center_well_seed(&b), center_well_seed_slow(&b), "\n{name}");
+            assert_eq!(ren_rows(&b), ren_rows_slow(&b), "\n{name}");
+            assert_eq!(garbage_hole_overstack(&b), garbage_hole_overstack_slow(&b), "\n{name}");
+            assert_eq!(c4w_seed_mid(&b), c4w_seed_mid_slow(&b), "\n{name}");
+            assert_eq!(has_air_tsd(&b), has_air_tsd_slow(&b), "\n{name}");
+            assert_eq!(c4w_dig_rows(&b), c4w_dig_rows_slow(&b), "\n{name}");
+            for (n, hit) in found.iter_mut().zip([!tsd_slots(&b).is_empty(), !tst_slots(&b).is_empty(), top_notch(&b).is_some(), ren_rows(&b) > 2, garbage_hole_overstack(&b) > 0, has_air_tsd(&b) > 0]) {
+                *n += hit as u32;
+            }
+        }
+        assert!(found.iter().all(|&n| n > 20), "どの形も出ていること: {found:?}");
+    }
 
     #[test]
     fn t字のくぼみとダブルダガー() {

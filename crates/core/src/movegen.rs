@@ -19,6 +19,8 @@
 //!   下ろしたのと同じになる。そこは1マスずつ探索せず、「出現位置の高さでの操作 + ソフトドロップ」
 //!   として積みの少し上から探索を始める
 //! - 費用は小さい整数なので、優先度付きキューの代わりにバケット(費用ごとの配列)を使う
+//! - 近道: ふさがった所の下に入れる場所も、Tスピンになりうる場所も無ければ、置ける所は全部ハードドロップで入る。
+//!   ハードドロップより安い入れ方は無いので、積みの近くの探索を省く。あれば、そこより少し上からだけ探す(`search_top`。2026-12-24)
 
 use crate::board::{Board, HEIGHT, WIDTH};
 use crate::piece::{Piece, PieceLocation, Rotation};
@@ -145,6 +147,34 @@ impl CollisionMap {
         }
     }
 
+    /// 出現位置から真っすぐ落とすだけでは置けない場所(ふさがった所の下)か、Tスピンになりうる場所の、一番上の高さ(`top` 行目より下で見る)。
+    /// 無ければ None(置ける所は全部ハードドロップで入る)
+    fn search_top(&self, board: &Board, piece: Piece, top: u32) -> Option<u32> {
+        let under = (1u64 << top) - 1;
+        let mut found = 0u64;
+        for x in 0..XS {
+            // 中心を置いた時に、斜め4マスのうち3つ以上が埋まっている高さ(T だけ。壁と床は埋まり扱い)
+            let spin = if piece == Piece::T {
+                let left = if x == 0 { !0 } else { board.cols[x - 1] };
+                let right = if x + 1 == XS { !0 } else { board.cols[x + 1] };
+                let (a, b, c, d) = (left << 1 | 1, right << 1 | 1, left >> 1, right >> 1);
+                (a & b & (c | d)) | (c & d & (a | b))
+            } else {
+                0
+            };
+            for map in &self.maps {
+                let blocked = map[x] & under;
+                // 一番上のふさがりの下に、空いている高さがあれば潜り込める
+                let landing = 64 - blocked.leading_zeros();
+                if landing > 0 {
+                    found |= !blocked & ((1u64 << (landing - 1)) - 1);
+                }
+                found |= spin & 1 << landing;
+            }
+        }
+        (found != 0).then(|| 63 - found.leading_zeros())
+    }
+
     /// 回転を試す。成功すれば (向き, x, y, 何番目のずらしか)。
     #[inline]
     fn rotate(&self, piece: Piece, r: usize, x: i8, y: i8, clockwise: bool) -> Option<(usize, i8, i8, u8)> {
@@ -197,10 +227,11 @@ pub fn generate(board: &Board, piece: Piece, spawn: Spawn) -> Vec<Move> {
 /// `generate` と同じ。結果を `out` に入れる(呼び出し側の配列を使い回せる)。
 pub fn generate_into(board: &Board, piece: Piece, spawn: Spawn, out: &mut Vec<Move>) {
     out.clear();
-    SCRATCH.with(|s| search(board, piece, spawn, &mut s.borrow_mut(), out));
+    SCRATCH.with(|s| search(board, piece, spawn, &mut s.borrow_mut(), out, false));
 }
 
-fn search(board: &Board, piece: Piece, mut spawn: Spawn, s: &mut Scratch, out: &mut Vec<Move>) {
+/// `full` なら近道を使わずに、積みの近くを全部探す(試験用)
+fn search(board: &Board, piece: Piece, mut spawn: Spawn, s: &mut Scratch, out: &mut Vec<Move>, full: bool) {
     let map = CollisionMap::new(board, piece);
     // ぷよテト2 は、出現位置がふさがっているとミノを1行上に出す(実機のログで確認。2026-12-21)
     if map.obstructed(0, spawn.x, spawn.y) {
@@ -272,6 +303,9 @@ fn search(board: &Board, piece: Piece, mut spawn: Spawn, s: &mut Scratch, out: &
                 }
             }
         }
+        // 積みの近くの探索を始める高さ。回転のずらしで縦に動くのは2マスまでなので、調べる場所の少し上からでよい
+        // (それより上の所は、真っすぐ下ろすのが一番安い)
+        let start = if full { Some(entry_y as usize) } else { map.search_top(board, piece, entry_y as u32).map(|y| (y as usize + 4).min(entry_y as usize)) };
         for r in 0..4 {
             for x in 0..XS {
                 let inputs = top[r * XS + x];
@@ -282,8 +316,10 @@ fn search(board: &Board, piece: Piece, mut spawn: Spawn, s: &mut Scratch, out: &
                 let dist = map.drop_distance(r, x, spawn.y as usize);
                 record_lock(locks, r, x, spawn.y as usize - dist, Spin::None, cost(0, 0, inputs));
                 // ソフトドロップで積みの少し上まで下ろした状態から探索を続ける
-                let y = entry_y as usize;
-                debug_assert!(!map.obstructed(r, x as i8, entry_y));
+                let Some(y) = start else { continue };
+                // 調べる場所より上で止まる所も、接地した状態だけは始点にする(そこから回して、縦にずれて入ることがある)
+                let y = y.max(spawn.y as usize - dist);
+                debug_assert!(!map.obstructed(r, x as i8, y as i8));
                 push(best, buckets, state_index(loc_index(r, x, y), 0, true), cost(0, 1, inputs));
             }
         }
@@ -447,6 +483,47 @@ mod tests {
             .find(|m| m.placement.location.sorted_cells() == [(2, 0), (3, 0), (2, 1), (3, 1)])
             .expect("床に入る");
         assert_eq!(floor.mid_air_stops, 0);
+    }
+
+    /// 近道(`search_top`)を使っても、積みの近くを全部探した時と同じ手・同じ難しさになる
+    #[test]
+    fn 近道でも全部探した時と同じ() {
+        let mut s = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move |n: u64| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s % n
+        };
+        let (mut short, mut all) = (0, 0);
+        for i in 0..8000 {
+            let mut board = Board::new();
+            let base = next(16);
+            for x in 0..WIDTH {
+                board.cols[x] = (1u64 << (base + next(5)).saturating_sub(if i % 3 == 0 && (3..7).contains(&x) { 5 + next(9) } else { 0 })) - 1;
+            }
+            // 穴と張り出し
+            for _ in 0..next(5) {
+                board.cols[next(10) as usize] &= !(1u64 << next(12));
+            }
+            for _ in 0..next(3) {
+                board.cols[next(10) as usize] |= 1u64 << next(15);
+            }
+            board.clear_full_lines();
+            for piece in Piece::ALL {
+                let quick = generate(&board, piece, Spawn { x: 4, y: 19 });
+                let full = SCRATCH.with(|s| {
+                    let mut out = Vec::new();
+                    search(&board, piece, Spawn { x: 4, y: 19 }, &mut s.borrow_mut(), &mut out, true);
+                    out
+                });
+                let differ: Vec<_> = quick.iter().filter(|m| !full.contains(m)).chain(full.iter().filter(|m| !quick.contains(m))).collect();
+                assert!(quick == full, "{piece:?}\n{}\n{differ:?} {:?}", board.to_rows().join("\n"), CollisionMap::new(&board, piece).search_top(&board, piece, board.max_height() + 2));
+                all += 1;
+                short += CollisionMap::new(&board, piece).search_top(&board, piece, board.max_height() + 2).is_none() as u32;
+            }
+        }
+        assert!(short * 10 > all, "近道を通る盤面も試していること: {short}/{all}");
     }
 
     /// TSD の入れ方: ソフトドロップで下ろしてから回転で溝に入れる。

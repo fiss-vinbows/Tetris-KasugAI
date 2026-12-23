@@ -81,7 +81,7 @@ impl Board {
     }
 
     pub fn max_height(&self) -> u32 {
-        (0..WIDTH).map(|x| self.column_height(x)).max().unwrap()
+        64 - self.cols.iter().fold(0, |a, &c| a | c).leading_zeros()
     }
 
     pub fn place(&mut self, loc: &PieceLocation) {
