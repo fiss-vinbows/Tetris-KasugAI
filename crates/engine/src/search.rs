@@ -320,6 +320,9 @@ pub fn search(
     if root.queue.is_empty() {
         return None;
     }
+    // 【2026-12-24】先のミノの予測は、最上位の重みで入れてあれば、下の専用の重み一式に切り替わっても続ける。前は切り替わった先の
+    // 設定だけを見ていたので、最上位にだけ書くと、迎え撃ち中と C4W を組む間は黙って切れていた
+    let options = &SearchOptions { speculate: options.speculate || weights.speculate, ..*options };
     // 【2026-11-09】早撃ちの間は、C4W 相手専用の重み一式(`Weights::rush`)があればそれで考える
     // 【2026-11-14】迎え撃ちの間は、迎え撃ちの重み一式(`Weights::counter`)で考える
     let weights = match (&root.strategy, &weights.rush, &weights.counter) {
@@ -1120,6 +1123,24 @@ mod tests {
         let options = SearchOptions { width: 32, max_depth: 6, speculate: true };
         let r = search(&root, &options, &Weights::default(), &Rules::ppt2(), &|| false).unwrap();
         assert_eq!(r.plan[0].placement, r.candidates[0].mv.placement);
+    }
+
+    #[test]
+    fn 最上位の予測は専用の重みに切り替わっても続く() {
+        let rules = Rules::ppt2();
+        let part = || Some(Box::new(Weights::default()));
+        let weights = |speculate: bool| Weights { speculate, counter: part(), c4w_open: part(), ..Weights::default() };
+        let root = Root { queue: vec![Piece::T, Piece::I, Piece::O], bag: vec![Piece::S, Piece::Z], ..Default::default() };
+        let nodes = |root: &Root, flag: bool, weight: bool| {
+            let options = SearchOptions { width: 32, max_depth: 6, speculate: flag };
+            search(root, &options, &weights(weight), &rules, &|| false).unwrap().nodes
+        };
+        let counter = Root { strategy: crate::strategy::Strategy::Counter, ..root.clone() };
+        let c4w = Root { c4w_open: true, ..root.clone() };
+        for (name, root) in [("ふつう", &root), ("迎え撃ち", &counter), ("C4W を組む間", &c4w)] {
+            assert!(nodes(root, false, true) > nodes(root, false, false), "{name}: 予測の分だけ多く読む");
+            assert_eq!(nodes(root, false, true), nodes(root, true, false), "{name}: 起動の引数で入れた時と同じ");
+        }
     }
 
     #[test]
