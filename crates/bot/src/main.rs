@@ -73,6 +73,8 @@ struct Shared {
     /// 操作ミノがまだ無い `start`(最初の `new_piece` を待つ)
     pending_start: bool,
     best: Option<Best>,
+    /// 新しい NEXT が届いた時に残した最善手の幅。これより狭い探索の結果では置き換えない(0 なら、いつでも置き換える)
+    kept_width: usize,
 }
 
 struct Bot {
@@ -84,6 +86,19 @@ struct Bot {
 impl Bot {
     /// 局面を変えたあとに呼ぶ。探索スレッドに知らせる。
     fn bump(&self, shared: &mut Shared) {
+        shared.kept_width = 0;
+        self.notify(shared);
+    }
+
+    /// 盤面も操作ミノも同じまま、先のミノだけが増えたあとに呼ぶ。同じ幅まで読み直すまでは、それまでの最善手を残す。
+    /// 【2026-12-23・実機】全自動はミノが出た瞬間に NEXT を伝え、数ミリ秒後に手を聞く。前は、出現を待つ約0.1秒で幅128まで読んだ手が、
+    /// 読み直しの最初の幅8の手に置き換わっていた(5ミリ秒後に聞くと93%が幅8、3手に1手は違う手)
+    fn bump_keeping_best(&self, shared: &mut Shared) {
+        shared.kept_width = shared.best.as_ref().map_or(0, |b| b.width);
+        self.notify(shared);
+    }
+
+    fn notify(&self, shared: &mut Shared) {
         shared.generation += 1;
         self.generation.store(shared.generation, Ordering::SeqCst);
         self.wake.notify_all();
@@ -240,8 +255,8 @@ fn main() {
                         root.push_piece(piece);
                         observe(&mut opening, root);
                         s.pending_start = false;
-                        // それまでの最善手は同じ局面のものなので残しておく(新しい探索で置き換わる)
-                        bot.bump(&mut s);
+                        // それまでの最善手は同じ局面のものなので、同じ幅まで読み直すまで残しておく
+                        bot.bump_keeping_best(&mut s);
                     }
                 }
                 None => eprintln!("new_piece を読めない: {line}"),
@@ -353,7 +368,9 @@ fn worker(bot: &Bot, weights: &Weights, rules: &Rules, max_width: usize, specula
             let rows = if well > 0 { well + tetrisai_engine::shape::c4w_dig_rows(board) } else { 0 };
             let c4w_ren = if rows > 0 { root.state.consecutive_clears + rows } else { 0 };
             let ren_target = tetrisai_engine::aim::ren_target(&root, &result.plan, rules, downstack_ren.0);
-            s.best = Some(Best { result, nodes, nps, width, aim, c4w_ren, downstack_ren, ren_target, root: root.clone() });
+            if width >= s.kept_width {
+                s.best = Some(Best { result, nodes, nps, width, aim, c4w_ren, downstack_ren, ren_target, root: root.clone() });
+            }
             drop(s);
             if width == 8 {
                 downstack_ren = tetrisai_engine::aim::downstack_ren(&root, rules);
@@ -577,6 +594,44 @@ mod tests {
         assert_eq!(ren_count(1), 0, "1回だけ消す");
         assert_eq!(ren_count(2), 1);
         assert_eq!(ren_count(8), 7, "8行の C4W を撃ち切ると 7REN");
+    }
+
+    #[test]
+    fn 新しいnextが届いても深く読んだ手を浅い手で上書きしない() {
+        let bot = Arc::new(Bot { shared: Mutex::new(Shared::default()), wake: Condvar::new(), generation: AtomicU64::new(0) });
+        {
+            let bot = bot.clone();
+            std::thread::spawn(move || worker(&bot, &Weights::default(), &Rules::ppt2(), 32, false));
+        }
+        let wait_for = |width: usize, generation: u64| loop {
+            let s = bot.shared.lock().unwrap();
+            // 途中で浅い手に置き換わっていないかも、待つ間ずっと見る
+            let now = s.best.as_ref().map_or(0, |b| b.width);
+            let nexts = s.best.as_ref().map_or(0, |b| b.root.queue.len());
+            if generation > 1 {
+                assert!(now >= 32, "幅 {now} の手に置き換わった");
+            }
+            if now >= width && nexts as u64 >= 4 + generation {
+                break;
+            }
+            drop(s);
+            std::thread::yield_now();
+        };
+        {
+            let mut s = bot.shared.lock().unwrap();
+            s.root = parse_start(&json!({"board": [], "queue": ["T", "I", "O", "L", "J"], "hold": null, "combo": 0, "back_to_back": false}));
+            bot.bump(&mut s);
+        }
+        wait_for(32, 1);
+        {
+            let mut s = bot.shared.lock().unwrap();
+            s.root.as_mut().unwrap().push_piece(Piece::S);
+            bot.bump_keeping_best(&mut s);
+        }
+        wait_for(32, 2); // 同じ幅まで読み直したら、新しい NEXT を入れた手に替わる
+        let mut s = bot.shared.lock().unwrap();
+        bot.bump(&mut s);
+        assert_eq!(s.kept_width, 0, "予告などが変わった時は、すぐ置き換える");
     }
 
     #[test]

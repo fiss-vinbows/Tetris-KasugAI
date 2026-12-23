@@ -82,6 +82,11 @@ impl TbpBot {
     /// 前回の提案どおりに指したことと、新しく見えたミノを伝える。
     pub fn play(&mut self, placement: &Placement, new_pieces: &[Piece]) -> io::Result<()> {
         self.send(&json!({"type": "play", "move": placement}))?;
+        self.new_pieces(new_pieces)
+    }
+
+    /// 新しく見えたミノだけを伝える。
+    pub fn new_pieces(&mut self, new_pieces: &[Piece]) -> io::Result<()> {
         for p in new_pieces {
             self.send(&json!({"type": "new_piece", "piece": p.to_char().to_string()}))?;
         }

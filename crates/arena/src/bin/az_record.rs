@@ -65,6 +65,7 @@ fn main() {
     let config = Arc::new(GameConfig {
         rules: Rules::ppt2(),
         think: Duration::ZERO,
+        late_next: Duration::ZERO,
         max_pieces: num("--max-pieces", 300) as u32,
         adjudicate: true,
         block_margin: 1,

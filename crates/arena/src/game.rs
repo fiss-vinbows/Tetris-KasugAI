@@ -7,7 +7,7 @@
 
 use std::io;
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tetrisai_core::{Piece, Placement, Rules};
 
@@ -19,6 +19,9 @@ pub struct GameConfig {
     pub rules: Rules,
     /// 1手あたりの思考時間
     pub think: Duration,
+    /// 0 でなければ、新しく見えたミノを手と一緒には伝えず、考える時間の後(ミノが出た時)に伝えて、この時間だけ待ってから手を聞く。
+    /// 実機の全自動と同じ順番(2026-12-23。手を聞くのはミノが出てから中央値5ミリ秒後)。別スレッドで考え続ける bot だけ
+    pub late_next: Duration,
     /// 1人あたりの手数の上限(超えたら引き分け。`adjudicate` なら判定)
     pub max_pieces: u32,
     /// 手数の上限に達したら、危なさ(盤面の高さ + 残っている予告の行数)の小さいほうを勝ちにする。
@@ -136,6 +139,7 @@ pub fn play_game_observed(
                 break;
             }
         }
+        let mut late: [Vec<Piece>; 2] = [Vec::new(), Vec::new()];
         for i in 0..2 {
             if !active[i] {
                 continue;
@@ -156,7 +160,12 @@ pub fn play_game_observed(
                 bots[i].start(&players[i], &bag_state)?;
                 needs_start[i] = false;
             } else if let Some((placement, new_pieces)) = &last[i] {
-                bots[i].play(placement, new_pieces)?;
+                if !config.late_next.is_zero() && bots[i].thinks_in_background() {
+                    bots[i].play(placement, &[])?;
+                    late[i] = new_pieces.clone();
+                } else {
+                    bots[i].play(placement, new_pieces)?;
+                }
             }
             last[i] = None;
             let incoming: Vec<_> = players[i].incoming.iter().copied().collect();
@@ -165,6 +174,16 @@ pub fn play_game_observed(
         }
         if bots.iter().any(|b| b.thinks_in_background()) {
             sleep(config.think);
+        }
+        if late.iter().any(|l| !l.is_empty()) {
+            for i in 0..2 {
+                bots[i].new_pieces(&late[i])?;
+            }
+            // 数ミリ秒の差が効くので、眠らずに待つ
+            let since = Instant::now();
+            while since.elapsed() < config.late_next {
+                std::hint::spin_loop();
+            }
         }
 
         let mut suggested = [None, None];
@@ -380,6 +399,7 @@ mod tests {
         let config = GameConfig {
             rules: Rules::ppt2(),
             think: Duration::ZERO,
+            late_next: Duration::ZERO,
             max_pieces: 400,
             adjudicate: false,
             block_margin: 0,

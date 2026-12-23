@@ -7,6 +7,8 @@
 //!   --games <数>        対局数(既定 100)
 //!   --threads <数>      同時に進める対局数(既定: 論理コア数の半分。1局で bot 2つが1コアずつ使う)
 //!   --think-ms <ミリ秒>  1手あたりの思考時間(既定 100)
+//!   --late-next-ms <ミリ秒>  新しく見えたミノを、思考時間の後に伝えて、この時間だけ待ってから手を聞く(実機の全自動と同じ順番。
+//!                       実機の中央値は 5。既定 0 = 手と一緒に伝える)
 //!   --max-pieces <数>   1人あたりの手数の上限。超えたら引き分け(既定 500)
 //!   --seed <数>         最初の対局のミノ列の種(対局ごとに1ずつ増やす。既定 1)
 //!   --a <exe> / --b <exe>              対戦させる bot(既定: A=このAI、B=Cold Clear 2)
@@ -182,6 +184,7 @@ fn main() {
     let config = Arc::new(GameConfig {
         rules: Rules::ppt2(),
         think: Duration::from_millis(num("--think-ms", 100)),
+        late_next: Duration::from_millis(num("--late-next-ms", 0)),
         max_pieces: num("--max-pieces", 500) as u32,
         adjudicate: args.iter().any(|a| a == "--adjudicate"),
         block_margin: num("--block-margin", 0) as u32,

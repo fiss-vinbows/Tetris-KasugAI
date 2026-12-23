@@ -324,6 +324,7 @@ fn main() {
     let own_opening = OpeningMode::parse(&get("--own-opening").unwrap_or_else(|| own_default.to_string())).expect("--own-opening の値");
     let config = GameConfig {
         rules: rules.clone(),
+        late_next: Duration::ZERO,
         think: if vs_cc2.is_some() { Duration::from_millis(num("--think-ms", 100.0) as u64) } else { Duration::ZERO },
         max_pieces: num("--max-pieces", 300.0) as u32,
         adjudicate: true,

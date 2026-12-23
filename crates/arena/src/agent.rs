@@ -45,6 +45,10 @@ pub trait Agent {
     fn start(&mut self, player: &Player, bag_state: &[Piece]) -> io::Result<()>;
     /// 前回の提案どおりに指したことと、新しく見えたミノを伝える。
     fn play(&mut self, placement: &Placement, new_pieces: &[Piece]) -> io::Result<()>;
+    /// 新しく見えたミノだけを後から伝える(`GameConfig::late_next`。別スレッドで考え続ける bot だけ)。
+    fn new_pieces(&mut self, _new_pieces: &[Piece]) -> io::Result<()> {
+        Ok(())
+    }
     /// 対戦の状況(予告・攻撃ゲージ・相手)を伝える(毎手、考える前に呼ぶ)。
     fn update_battle(&mut self, _view: &BattleView) -> io::Result<()> {
         Ok(())
@@ -70,6 +74,9 @@ pub trait Agent {
 }
 
 impl Agent for TbpBot {
+    fn new_pieces(&mut self, new_pieces: &[Piece]) -> io::Result<()> {
+        TbpBot::new_pieces(self, new_pieces)
+    }
     fn start(&mut self, player: &Player, bag_state: &[Piece]) -> io::Result<()> {
         TbpBot::start(self, player, bag_state)
     }
