@@ -64,6 +64,15 @@ pub struct GameResult {
 const SUGGEST_RETRIES: u32 = 20;
 const SUGGEST_RETRY_WAIT: Duration = Duration::from_millis(10);
 
+/// 調べもの用: 盤面を、上の行から `/` 区切りの文字にする(実機ログの道具と同じ形)
+fn board_text(board: &tetrisai_core::Board) -> String {
+    (0..board.max_height() as usize)
+        .rev()
+        .map(|y| board.cols.iter().map(|c| if c >> y & 1 == 1 { '#' } else { '.' }).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// 調べもの用: 環境変数 ARENA_TRACE に対局の種を入れるとその局だけ、`all` なら全局の1手ずつを標準エラーに出す
 fn traced(seed: u64) -> bool {
     static SEED: std::sync::OnceLock<Option<Option<u64>>> = std::sync::OnceLock::new();
@@ -261,7 +270,7 @@ pub fn play_game_observed(
                 if traced(seed) {
                     let p = &players[i];
                     eprintln!(
-                        "#{seed} {} 手{:>3} 時刻{:>6} 高さ{:>2}→{:>2} 予告{:>2}→{:>2} せり上がり+{:<2} REN{:>2} ゲージ{:>2} 送る{:>2} 中あけ{:>2} 攻撃計{:>3} パフェ{} 出現{} 消{} 固定まで{} 計{}",
+                        "#{seed} {} 手{:>3} 時刻{:>6} 高さ{:>2}→{:>2} 予告{:>2}→{:>2} せり上がり+{:<2} REN{:>2} ゲージ{:>2} 送る{:>2} 中あけ{:>2} 攻撃計{:>3} パフェ{} 出現{} 消{} 固定まで{} 計{} ミノ{:?} 種{:?} おじゃま行{} 盤面{}",
                         ["A", "B"][i],
                         p.stats.pieces,
                         clock[i],
@@ -280,6 +289,10 @@ pub fn play_game_observed(
                         p.stats.lines - before.2,
                         outcome.lock_ms,
                         outcome.move_ms,
+                        placement.location.piece,
+                        placement.spin,
+                        tetrisai_engine::shape::garbage_rows(&p.state.board),
+                        board_text(&p.state.board),
                     );
                     traced_received[i] = p.stats.received;
                 }
