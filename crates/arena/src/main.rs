@@ -482,6 +482,14 @@ fn summary(names: &[String; 2], results: &[GameResult]) {
             avg(&|s| s.tsd_low_quiet),
             avg(&|s| s.cross_tsds)
         );
+        println!(
+            "  癖 {label}: 100手あたり 始まりのただの1段 {:.2} / 2段 {:.2} / 3段 {:.2}、T を TSD・TST に使った {:.1}%、中あけ2行以上の手 {:.1}%",
+            100.0 * avg(&|s| s.plain_starts[0]) / pieces.max(1.0),
+            100.0 * avg(&|s| s.plain_starts[1]) / pieces.max(1.0),
+            100.0 * avg(&|s| s.plain_starts[2]) / pieces.max(1.0),
+            100.0 * avg(&|s| s.t_fired) / avg(&|s| s.t_moves).max(1e-9),
+            100.0 * avg(&|s| s.well_moves) / pieces.max(1.0)
+        );
         // 【2026-11-22】一番近いおじゃまの穴がふさがっていた手の割合と、10手以上ふさがったままだった回数(実機ログと同じ数え方)
         let garbage = results.iter().map(|r| r.stats[side].garbage_moves).sum::<u32>();
         let covered = results.iter().map(|r| r.stats[side].covered_moves).sum::<u32>();

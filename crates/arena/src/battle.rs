@@ -111,6 +111,14 @@ pub struct Stats {
     pub b2b_breaks_in_ren: u32,
     /// そのうち1列消しで切った回数
     pub b2b_breaks_single: u32,
+    /// REN の始まり(または単独)の、Tスピンでない1〜3段消しの数(段数ごと)。
+    /// 【2026-12-24・ユーザー「単発の多用と TSD ドネイトをただの2段消しにする悪癖が多い」】癖が減ったかを数えるため
+    pub plain_starts: [u32; 3],
+    /// T を置いた手の数 / そのうち TSD・TST を撃った手の数
+    pub t_moves: u32,
+    pub t_fired: u32,
+    /// 中あけの REN を2行以上撃てる形で置いた手の数(C4W を組んでいる・撃っている間の目安)
+    pub well_moves: u32,
     /// 壁の上を通れず、別の場所に落ちた手の数(`Player::block_margin`。2026-11-07)
     pub blocked: u32,
     /// おじゃまがある時に置いた手の数 / そのうち一番近いおじゃまの穴がふさがっていた手の数 / 10手以上ふさがったままだった回数
@@ -366,6 +374,14 @@ impl Player {
             s.b2b_breaks_in_ren += (result.ren > 0) as u32;
             s.b2b_breaks_single += (result.lines == 1) as u32;
         }
+        if result.ren == 0 && result.spin == Spin::None && !result.perfect_clear && (1..=3).contains(&result.lines) {
+            s.plain_starts[result.lines as usize - 1] += 1;
+        }
+        if mv.placement.location.piece == Piece::T {
+            s.t_moves += 1;
+            s.t_fired += (result.spin == Spin::Full && result.lines >= 2) as u32;
+        }
+        s.well_moves += (rows_before >= 2) as u32;
         s.pieces += 1;
         s.peak_well_rows = s.peak_well_rows.max(rows_before);
         if tetrisai_engine::shape::garbage_rows(&self.state.board) > 0 {
