@@ -161,7 +161,7 @@ impl EngineAgent {
         if let (Some(tracker), Some(root)) = (self.opening.as_mut(), self.root.as_mut()) {
             root.opening = tracker.observe(root, &self.rules);
             root.opening_well = tracker.well_now();
-            root.no_c4w = tracker.bans_c4w();
+            root.no_c4w = tracker.avoids_c4w_now();
             root.c4w_open = tracker.c4w_open_now();
         }
     }
@@ -221,6 +221,9 @@ impl Agent for EngineAgent {
             root.strategy = root.strategy.with_ren_gap(root.state.consecutive_clears, o.state.consecutive_clears, self.weights.rival_ren_gap);
             if let Some(tracker) = self.opening.as_mut() {
                 tracker.note_opponent(&o.state.board);
+                tracker.note_parity(root);
+                root.no_c4w = tracker.avoids_c4w_now();
+                root.c4w_open = tracker.c4w_open_now();
             }
             // 【2026-11-10】速攻の相手(テンプレの途中で攻撃された)には、TSD の後 C4W に移る
             if self.opening.as_ref().is_some_and(|t| t.force_rival()) && root.strategy == tetrisai_engine::Strategy::Normal {

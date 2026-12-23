@@ -133,13 +133,14 @@ fn main() {
             .with_free_pc(weights.td_free_pc)
             .with_c4w_mid(weights.c4w_mid_height)
             .with_c4w_mid_opponent(weights.c4w_mid_opponent)
+            .with_c4w_odd_only(weights.c4w_odd_only)
     });
     let mut bag_counter = BagCounter::default();
     let observe = |opening: &mut Option<OpeningTracker>, root: &mut Root| {
         if let Some(tracker) = opening.as_mut() {
             root.opening = tracker.observe(root, &rules);
             root.opening_well = tracker.well_now();
-            root.no_c4w = tracker.bans_c4w();
+            root.no_c4w = tracker.avoids_c4w_now();
             root.c4w_open = tracker.c4w_open_now();
         }
     };
@@ -277,6 +278,9 @@ fn main() {
                         their_ren = opponent_ren.observe(&o.board);
                         if let Some(tracker) = opening.as_mut() {
                             tracker.note_opponent(&o.board);
+                            tracker.note_parity(root);
+                            root.no_c4w = tracker.avoids_c4w_now();
+                            root.c4w_open = tracker.c4w_open_now();
                         }
                     }
                     root.strategy = strategy

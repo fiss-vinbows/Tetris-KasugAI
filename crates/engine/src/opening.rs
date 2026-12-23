@@ -956,6 +956,9 @@ pub enum Opening {
     Pco(PieceLocation),
 }
 
+/// 中あけがこの行数以上なら、C4W はもう組めているとみなす(`OpeningTracker::note_parity`。2026-12-23)
+const C4W_COMMIT_ROWS: u32 = 4;
+
 /// 開幕C4W の重み(`Weights::c4w_open`)を使う手数の上限。組めないまま続く局で、いつまでも C4W を狙わないようにする
 const C4W_OPEN_PIECES: u32 = 80;
 /// 中盤で組み始めた C4W を、中あけが無いままこの段数になったらあきらめる
@@ -1182,6 +1185,10 @@ pub struct OpeningTracker {
     c4w_mid_height: u32,
     /// 中盤の C4W を組み始める相手の高さの下限(`Weights::c4w_mid_opponent`。0 なら制限しない)
     c4w_mid_opponent: u32,
+    /// 相手のマスが偶数の間は C4W を目指さないか(`Weights::c4w_odd_only`)
+    c4w_odd_only: bool,
+    /// 今、相手のマスが偶数なので C4W を目指さずに待っているか(`note_parity`)
+    even_wait: bool,
     /// 相手が C4W の局でパフェの後は素の打ち方にする(`Weights::after_pc_vs_c4w_plain`。`with_after_pc_vs_c4w`)
     after_pc_vs_c4w_plain: bool,
     /// この局で相手の C4W を見た(`note_opponent`)
@@ -1219,6 +1226,8 @@ impl OpeningTracker {
             c4w_mid: false,
             c4w_mid_height: 0,
             c4w_mid_opponent: 0,
+            c4w_odd_only: false,
+            even_wait: false,
             after_pc_vs_c4w_plain: false,
             opponent_c4w: false,
             plain_after_pc: false,
@@ -1255,6 +1264,32 @@ impl OpeningTracker {
     pub fn with_c4w_mid_opponent(mut self, height: u32) -> Self {
         self.c4w_mid_opponent = height;
         self
+    }
+
+    /// 相手のマスが偶数の間は C4W を目指さない(`Weights::c4w_odd_only`)
+    pub fn with_c4w_odd_only(mut self, on: bool) -> Self {
+        self.c4w_odd_only = on;
+        self
+    }
+
+    /// 相手の盤面が新しくなった時にも呼ぶ: 相手のマスの偶奇を見て、C4W を目指してよいかを決め直す(`Weights::c4w_odd_only`)。
+    /// パフェは埋まりマスが偶数の時だけ取れ、偶奇は奇数行のおじゃまでだけ変わる(ミノは4マス・消去は10マスずつ)
+    pub fn note_parity(&mut self, root: &Root) {
+        let from_opening = self.c4w_open.is_some() && !self.c4w_mid;
+        self.even_wait = self.c4w_odd_only
+            && matches!(self.state, State::Done)
+            && !from_opening
+            && root.state.consecutive_clears == 0
+            && crate::shape::ren_rows(&root.state.board) < C4W_COMMIT_ROWS
+            && root.opponent.as_ref().is_some_and(|o| count(&o.board) % 2 == 0 && crate::shape::ren_rows(&o.board) < C4W_COMMIT_ROWS);
+        if self.even_wait {
+            self.c4w_open = None;
+        }
+    }
+
+    /// 今は C4W を目指さないか(使わないモードか、相手のマスが偶数で待っている)。`Root::no_c4w` に入れる
+    pub fn avoids_c4w_now(&self) -> bool {
+        self.bans_c4w() || self.even_wait
     }
 
     /// C4W 専用の重みを使う所か(開幕C4W の途中か、中盤に組み始めた C4W の途中。`Root::c4w_open` に入れる。2026-12-19)
@@ -1380,6 +1415,7 @@ impl OpeningTracker {
             self.attacked = true;
         }
         let changed = self.last_board.is_some_and(|b| b != board);
+        self.note_parity(root);
         if let (Some((pieces, clears)), true) = (self.c4w_open, changed) {
             let now = root.state.consecutive_clears;
             // 4回以上続いた REN が終わったら、開幕の C4W は撃ち終えた
@@ -1481,7 +1517,7 @@ impl OpeningTracker {
             && root.state.consecutive_clears == 0
             && root.incoming.iter().all(|g| g.lines == 0)
             && root.opponent.as_ref().is_none_or(|o| o.board.max_height() >= self.c4w_mid_opponent)
-            && !self.bans_c4w()
+            && !self.avoids_c4w_now()
         {
             self.c4w_open = Some((0, 0));
             self.c4w_mid = true;
@@ -1803,6 +1839,26 @@ pub(crate) mod tests {
             t.c4w_open_now()
         };
         assert_eq!((start(8, Some(7)), start(8, Some(8)), start(8, None), start(0, Some(2))), (false, true, true, true));
+        // 相手のマスが偶数の間は目指さない(`c4w_odd_only`)
+        let opponent = |rows: &[&str]| Some(crate::Opponent { board: Board::from_rows(rows), incoming: 0, gauge: 0, back_to_back: false });
+        let mut t = OpeningTracker::with_mode(1, OpeningMode::Td).with_c4w_mid(4).with_c4w_odd_only(true);
+        t.state = State::Done;
+        t.last_board = Some(Board::from_rows(&["#........."]));
+        let mut r = root(&["#####....."; 4], 0, 0);
+        r.opponent = opponent(&["####......"]);
+        t.observe(&r, &rules);
+        assert!(!t.c4w_open_now() && t.avoids_c4w_now(), "偶数の相手には組み始めない");
+        r.opponent = opponent(&["#####....."]);
+        t.last_board = Some(Board::from_rows(&["#........."]));
+        t.observe(&r, &rules);
+        assert!(t.c4w_open_now() && !t.avoids_c4w_now(), "奇数の相手には組み始める");
+        r.opponent = opponent(&["######...."]);
+        t.note_parity(&r);
+        assert!(!t.c4w_open_now() && t.avoids_c4w_now(), "組みかけで相手が偶数に変わったらやめる");
+        let mut built = root(&["###....###", "###....###", "###....###", "###....###", "###....###", "######.###"], 0, 0);
+        built.opponent = r.opponent;
+        t.note_parity(&built);
+        assert!(!t.avoids_c4w_now(), "もう組めている時は、偶数でも撃ち切る");
         let mut ban = OpeningTracker::with_mode(1, OpeningMode::parse("td+no_mid_c4w").unwrap()).with_c4w_mid(4);
         ban.state = State::Done;
         ban.last_board = Some(Board::from_rows(&["#........."]));

@@ -182,8 +182,8 @@ pub struct SearchResult {
 /// 置いたミノが全部この高さ以上なら負け(可視20行より上で固定した)。
 const LOCK_OUT_Y: i8 = 20;
 
-/// 同じ局面をまとめるための鍵(盤面・HOLD・次のミノの位置・B2B・REN・予告の片付いた量・せり上がった量・届く攻撃)。
-type NodeKey = (Board, Option<Piece>, usize, bool, u32, u32, u32, u32, u32, u8, u8, bool);
+/// 同じ局面をまとめるための鍵(盤面・HOLD・次のミノの位置・B2B・REN・予告の片付いた量・せり上がった量・届く攻撃・使った時間)。
+type NodeKey = (Board, Option<Piece>, usize, bool, u32, u32, u32, u32, u32, u8, u8, (bool, u32));
 
 struct Node {
     state: PlayerState,
@@ -202,6 +202,8 @@ struct Node {
     consumed: u32,
     /// 予告のうち、せり上がったとみなした行数。
     risen: u32,
+    /// ここまでに使った時間(消さない手の1手分 = 約0.25秒を1とする)。`Weights::clear_clock` でなければ手数と同じ
+    ticks: u32,
     /// 相手に届く攻撃(相殺に使った分を除く)の合計。
     outgoing: u32,
     /// 今の REN でためている、まとめて届く攻撃(相殺に使った分を除く。ラインを消さない手で 0 に戻る。2026-11-09)
@@ -219,7 +221,22 @@ struct Node {
     on_template: u8,
 }
 
-/// 1手置いた後の予告の状態 (consumed, risen)。`depth` はこの手が何手目か(0 から)。
+/// この手が、消さないハードドロップの1手(約0.25秒)より余分に使う時間を手数で返す (固定まで, 消去の演出)。
+/// 【2026-12-23・実機 12/21〜22 の約2万手】ソフトドロップの手は固定まで平均 +0.52秒、演出は1列 0.60・2〜3列 0.68・4列 0.77秒、
+/// パフェはほぼ無し。予告の手数は切り上げで伝わるので、演出は 1列 2・2列以上 3 とする
+fn hand_ticks(mv: &Move, result: &ClearResult) -> (u32, u32) {
+    let lock = if mv.soft_drop_sections > 0 { 2 } else { 0 };
+    let animation = match result.lines {
+        0 => 0,
+        _ if result.perfect_clear => 0,
+        1 => 2,
+        _ => 3,
+    };
+    (lock, animation)
+}
+
+/// 1手置いた後の予告の状態 (consumed, risen)。`depth` はこの手が何手目か(0 から。`Weights::clear_clock` なら、消去の演出が
+/// 終わるまでに使った時間)。
 fn garbage_after(
     incoming: &[IncomingGarbage],
     total: u32,
@@ -323,6 +340,7 @@ pub fn search(
         first: 0,
         consumed: 0,
         risen: 0,
+        ticks: 0,
         outgoing: 0,
         burst: if root.state.consecutive_clears > 0 { root.gauge } else { 0 },
         chunk: 0,
@@ -480,8 +498,10 @@ pub fn search(
                         low_clear_value(weights, &result, parent.state.board.max_height() + parent.risen, incoming_total - parent.consumed)
                             + triple_clear_value(weights, &result, mv.placement.location.piece, parent.state.board.max_height() + parent.risen, incoming_total - parent.consumed)
                     };
+                    let (lock_ticks, clear_ticks) = if weights.clear_clock { hand_ticks(mv, &result) } else { (0, 0) };
                     let mut r = parent.reward
                         + low
+                        + weights.tick_cost * (lock_ticks + clear_ticks) as f32
                         + if root.strategy == crate::strategy::Strategy::Counter {
                             counter_fire_value(weights, &result, incoming_total - parent.consumed)
                         } else {
@@ -548,7 +568,7 @@ pub fn search(
                         &root.incoming,
                         incoming_total,
                         (parent.consumed, parent.risen),
-                        depth as u32,
+                        parent.ticks + lock_ticks + clear_ticks,
                         &result,
                         rules,
                     );
@@ -599,6 +619,7 @@ pub fn search(
                         first,
                         consumed,
                         risen,
+                        ticks: parent.ticks + 1 + lock_ticks + clear_ticks,
                         outgoing,
                         burst,
                         chunk,
@@ -620,7 +641,8 @@ pub fn search(
                         if root.strategy == crate::strategy::Strategy::Rush { chunk } else { 0 },
                         on_template,
                         weak,
-                        t_spent,
+                        // 使った時間の違いは、まだ片付いていない予告がある間だけ、先の読みに関係する
+                        (t_spent, if pending > 0 { parent.ticks + 1 + lock_ticks + clear_ticks } else { 0 }),
                     );
                     match seen.get(&key) {
                         Some(&i) if children[i].score >= score => {}
@@ -678,11 +700,12 @@ pub fn search(
                         }
                         let mut state = node.state;
                         let result = state.apply(&mv.placement, rules);
+                        let (lock_ticks, clear_ticks) = if weights.clear_clock { hand_ticks(mv, &result) } else { (0, 0) };
                         let (consumed, risen) = garbage_after(
                             &root.incoming,
                             incoming_total,
                             (node.consumed, node.risen),
-                            last as u32,
+                            node.ticks + lock_ticks + clear_ticks,
                             &result,
                             rules,
                         );
@@ -714,6 +737,7 @@ pub fn search(
                         };
                         let s = node.reward
                             + low
+                            + weights.tick_cost * (lock_ticks + clear_ticks) as f32
                             + if root.strategy == crate::strategy::Strategy::Counter {
                                 counter_fire_value(weights, &result, incoming_total - node.consumed)
                             } else {
@@ -960,6 +984,32 @@ mod tests {
         let mut state = root.state;
         let result = state.apply(&r.candidates[0].mv.placement, &Rules::ppt2());
         assert_eq!(result.lines, 4, "{:?}", r.candidates[0]);
+    }
+
+    #[test]
+    fn 消去の演出の間に届く予告を読みに入れる() {
+        // 右端の井戸に I を入れると4列消し(攻撃4)。6行が3手後(約0.75秒)に届く: 演出(0.77秒)の間なので、残りの2行が上がる
+        let rules = Rules::ppt2();
+        let board = Board::from_rows(&["#.........", "#########.", "#########.", "#########.", "#########."]);
+        let state = PlayerState::new(board);
+        let spawn = rules.spawn();
+        let mut moves = Vec::new();
+        generate_into(&board, Piece::I, spawn, &mut moves);
+        let (tetris, result) = moves
+            .iter()
+            .map(|m| (m, { let mut s = state; s.apply(&m.placement, &rules) }))
+            .find(|(_, r)| r.lines == 4)
+            .unwrap();
+        assert_eq!(hand_ticks(tetris, &result), (0, 3));
+        let incoming = [IncomingGarbage { lines: 6, delay: 3 }];
+        assert_eq!(garbage_after(&incoming, 6, (0, 0), 0, &result, &rules), (4, 0), "以前の数え方では、残りはまだ飛んでいる");
+        assert_eq!(garbage_after(&incoming, 6, (0, 0), 3, &result, &rules), (6, 2), "演出の間に届いて上がる");
+        // 消さない手は余分な時間を使わない
+        let flat = moves.iter().find(|m| m.soft_drop_sections == 0 && { let mut s = state; s.apply(&m.placement, &rules).lines == 0 }).unwrap();
+        assert_eq!(hand_ticks(flat, &ClearResult::default()), (0, 0));
+        // パフェには演出が無い
+        let pc = ClearResult { lines: 4, perfect_clear: true, ..Default::default() };
+        assert_eq!(hand_ticks(tetris, &pc).1, 0);
     }
 
     #[test]

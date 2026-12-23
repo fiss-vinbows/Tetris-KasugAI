@@ -263,6 +263,15 @@ pub struct Weights {
     /// 毎秒の火力は −0.008±0.010(中盤の300場面×4 では +0.001±0.005)。−8 では溝の前の場面の火力が落ちた(−0.054±0.012)
     #[serde(default)]
     pub tst_t_only: f32,
+    /// true なら、ラインを消した手(演出)とソフトドロップの手が使う時間を手数に直して数え、飛んでいる予告がその間に届いて
+    /// せり上がることを読みに入れる(`search::hand_ticks`)。false なら、どの手も同じ1手の時間とみなす(以前の動き)。
+    /// 【2026-12-23】実機60ログの両側では、せり上がりの46%(24,211行のうち11,114行)が消した手で起き、その約半分は
+    /// 演出(0.6〜0.77秒)の間に届いた分だった。読みはこれを知らず「次の手で相殺できる」と見ていた
+    #[serde(default)]
+    pub clear_clock: bool,
+    /// 消去の演出・ソフトドロップで余分に使った時間の点(1手分 = 約0.25秒あたり、負の数)。`clear_clock` の時だけ効く。0 なら使わない
+    #[serde(default)]
+    pub tick_cost: f32,
     /// true なら、屋根まで置いた C-spin の骨組み(`shape::c_spin_roof`)も TST の溝と同じに扱う
     #[serde(default)]
     pub tst_t_roof: bool,
@@ -589,6 +598,12 @@ pub struct Weights {
     /// 約25%だったが、負けは7段以下で53回中6回・8段以上で64回中1回だった。低い相手はすぐ TSD やパフェを撃て、こちらが積んで高い間に受ける
     #[serde(default)]
     pub c4w_mid_opponent: u32,
+    /// true なら、相手の埋まりマスが偶数(パフェを狙える)の間は C4W を目指さない。組みかけ(中あけ4行未満)ならやめる。4行以上組めた後と
+    /// REN の途中は撃ち切る。相手も C4W を組んでいる時と、開幕C4W には効かない。`OpeningTracker::note_parity`
+    /// 【2026-12-23・ユーザー「相手が偶数のときにC4Wを目指さないほうがましだと思います」】直した規則の lemon-tea-2 相手256局で、
+    /// 中あけが4行に達した時に相手が偶数だと、12秒以内に相手のパフェを受けたのは 209回中33回(16%)、奇数では 268回中1回(0.4%)
+    #[serde(default)]
+    pub c4w_odd_only: bool,
 }
 
 /// 盤面の評価に渡す、局面ごとの値。
@@ -741,6 +756,8 @@ impl Default for Weights {
             lethal_ready: 0.0,
             ren_cut_threat: 0,
             tst_t_only: 0.0,
+            clear_clock: false,
+            tick_cost: 0.0,
             tst_t_roof: false,
             pc_guard: 0.0,
             pc_guard_height: 0,
@@ -827,6 +844,7 @@ impl Default for Weights {
             c4w_open: None,
             c4w_mid_height: 0,
             c4w_mid_opponent: 0,
+            c4w_odd_only: false,
         }
     }
 }
