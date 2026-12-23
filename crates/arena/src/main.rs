@@ -8,7 +8,8 @@
 //!   --threads <数>      同時に進める対局数(既定: 論理コア数の半分。1局で bot 2つが1コアずつ使う)
 //!   --think-ms <ミリ秒>  1手あたりの思考時間(既定 100)
 //!   --late-next-ms <ミリ秒>  新しく見えたミノを、思考時間の後に伝えて、この時間だけ待ってから手を聞く(実機の全自動と同じ順番。
-//!                       実機の中央値は 5。既定 0 = 手と一緒に伝える)
+//!                       実機の中央値は 5。既定 0 = 手と一緒に伝える)。--a-weights / --b-weights の側は、新しく見えた
+//!                       ミノを知らないまま手を決める(数ミリ秒では読みに入らないため)
 //!   --max-pieces <数>   1人あたりの手数の上限。超えたら引き分け(既定 500)
 //!   --seed <数>         最初の対局のミノ列の種(対局ごとに1ずつ増やす。既定 1)
 //!   --a <exe> / --b <exe>              対戦させる bot(既定: A=このAI、B=Cold Clear 2)
@@ -59,6 +60,8 @@ enum Engine {
         use_incoming: bool,
         use_opponent: bool,
         speculate: bool,
+        /// 新しく見えたミノを知らないまま手を決める(`--late-next-ms` が 0 でない時。`EngineAgent::late_next`)
+        late_next: bool,
         opening: bool,
         opening_mode: OpeningMode,
         incoming_lag: usize,
@@ -74,12 +77,13 @@ impl Engine {
     fn create(&self, rules: &Rules, seed: u64) -> Box<dyn Agent + Send> {
         match self {
             Engine::Tbp { exe, args } => Box::new(TbpBot::spawn(exe, args).expect("bot を起動できない")),
-            Engine::InProcess { weights, label, width, use_incoming, use_opponent, speculate, opening, opening_mode, incoming_lag, az, az_search } => {
+            Engine::InProcess { weights, label, width, use_incoming, use_opponent, speculate, late_next, opening, opening_mode, incoming_lag, az, az_search } => {
                 let mut agent = EngineAgent::new(weights.clone(), rules.clone(), *width, label);
                 agent.incoming_lag = *incoming_lag;
                 agent.use_incoming = *use_incoming;
                 agent.use_opponent = *use_opponent;
                 agent.speculate = *speculate;
+                agent.late_next = *late_next;
                 agent.opening = opening.then(|| {
                     OpeningTracker::with_mode(seed, *opening_mode)
                         .with_after_pc(weights.after_pc_seed, weights.after_pc_no_rival)
@@ -166,7 +170,7 @@ fn main() {
             if let Some(s) = &az_search {
                 label += &format!("+探索(上位{}・λ{}・μ{})", s.top_k, s.lambda, s.value_mu);
             }
-            Engine::InProcess { weights: load_weights(&path), label, width, use_incoming, use_opponent, speculate, opening, opening_mode, incoming_lag, az, az_search }
+            Engine::InProcess { weights: load_weights(&path), label, width, use_incoming, use_opponent, speculate, late_next: num("--late-next-ms", 0) > 0, opening, opening_mode, incoming_lag, az, az_search }
         }
         None => {
             let exe = get(&format!("--{side}")).map(PathBuf::from).unwrap_or(default);

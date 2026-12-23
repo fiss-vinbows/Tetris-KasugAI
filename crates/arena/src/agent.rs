@@ -126,6 +126,11 @@ pub struct EngineAgent {
     /// 作戦層(相手の情報を使うとき、相手の C4W を見て作戦を選ぶ)
     strategy: StrategyTracker,
     root: Option<Root>,
+    /// true なら、新しく見えたミノを知らないまま手を決める(次に置く時に知る)。実機の全自動はミノが出てから数ミリ秒後に手を聞くので、
+    /// 最後の1個は読みに間に合わない(`GameConfig::late_next` と同じ条件。2026-12-24)
+    pub late_next: bool,
+    /// まだ読みに入れていない、新しく見えたミノ(`late_next`)
+    unseen: Vec<Piece>,
     /// Some なら、手を聞かれるたびに局面と探索の結果を残す(AlphaZero 型の学習の記録。tetrisai-az。2026-12-04)
     pub history: Option<Vec<(Root, tetrisai_engine::SearchResult)>>,
 }
@@ -147,6 +152,8 @@ impl EngineAgent {
             incoming_history: std::collections::VecDeque::new(),
             strategy: StrategyTracker::default(),
             root: None,
+            late_next: false,
+            unseen: Vec::new(),
             history: None,
         }
     }
@@ -182,6 +189,7 @@ impl Agent for EngineAgent {
     fn start(&mut self, player: &Player, bag_state: &[Piece]) -> io::Result<()> {
         // 袋の切れ目(7個まるごと残っている)は「次は新しい袋」なので空にする
         let bag = if bag_state.len() == 7 { Vec::new() } else { bag_state.to_vec() };
+        self.unseen.clear();
         self.root = Some(Root {
             state: if self.forget_on_start {
                 PlayerState { board: player.state.board, back_to_back: false, consecutive_clears: 0 }
@@ -260,10 +268,22 @@ impl Agent for EngineAgent {
     }
 
     fn play(&mut self, placement: &Placement, new_pieces: &[Piece]) -> io::Result<()> {
+        if !self.unseen.is_empty() {
+            for p in std::mem::take(&mut self.unseen) {
+                if let Some(root) = self.root.as_mut() {
+                    root.push_piece(p);
+                }
+            }
+            self.observe_opening();
+        }
         if let Some(root) = self.root.as_mut() {
             root.play(placement, &self.rules);
-            for &p in new_pieces {
-                root.push_piece(p);
+            if self.late_next {
+                self.unseen = new_pieces.to_vec();
+            } else {
+                for &p in new_pieces {
+                    root.push_piece(p);
+                }
             }
         }
         self.observe_opening();

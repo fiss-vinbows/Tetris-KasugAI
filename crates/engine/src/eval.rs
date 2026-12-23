@@ -604,6 +604,28 @@ pub struct Weights {
     /// 中あけが4行に達した時に相手が偶数だと、12秒以内に相手のパフェを受けたのは 209回中33回(16%)、奇数では 268回中1回(0.4%)
     #[serde(default)]
     pub c4w_odd_only: bool,
+    /// REN の始まり(1回目の消去)が、Tスピンでない1〜3列消しだった手の点(0 なら使わない)。`low_clear` と違い、予告や高さによらない。
+    /// 続く REN の消去には付けない。
+    /// 【2026-12-23・ユーザー「単発の多用と TSD ドネイトをただの2段消しにする悪癖が多い」】実機2局で、REN の始まりのただの1〜2段消しは
+    /// 100手あたり 6.4回(lemon-tea-2 は 0.6回)、T を TSD・TST に使った割合は 21%(同 73%)だった。
+    /// この項目と `bumpiness`・`fired_board` は lemon-tea-2(citrus610、MIT License)の評価の形を参考にした
+    #[serde(default)]
+    pub waste_clear: f32,
+    /// 井戸(一番低い列)を除いた、隣の列との高さの差1段あたり(0 なら使わない)
+    #[serde(default)]
+    pub bumpiness: f32,
+    /// 同じ高さの差の2乗1あたり(0 なら使わない)
+    #[serde(default)]
+    pub bumpiness_sq: f32,
+    /// true なら、T溝に T を入れて2行以上消えると見込んだ時に、穴・行の切り替わり・井戸・凸凹を、消した後の盤面で数える
+    /// (`tslot_fired` は穴だけ)。10段を超えた分の減点は、消す前と後の両方の高さに付ける。溝と屋根を「凸凹」として嫌わないようにする
+    #[serde(default)]
+    pub fired_board: bool,
+    /// true なら、見えているミノの先を1手だけ予測して読む(`SearchOptions::speculate` を重みの側から入れる)。
+    /// 【2026-12-24】実機はミノが出てから数ミリ秒後に手を聞くので、最後の NEXT は読みに間に合わない。その順番で lemon-tea-2 と40局ずつ
+    /// 打つと 61.5% → 80.0%(幅 64 で固定)、実時間の32局では 62.5% → 68.8% で、毎秒の火力の差は −0.29 → −0.20 だった
+    #[serde(default)]
+    pub speculate: bool,
 }
 
 /// 盤面の評価に渡す、局面ごとの値。
@@ -845,6 +867,11 @@ impl Default for Weights {
             c4w_mid_height: 0,
             c4w_mid_opponent: 0,
             c4w_odd_only: false,
+            waste_clear: 0.0,
+            bumpiness: 0.0,
+            bumpiness_sq: 0.0,
+            fired_board: false,
+            speculate: false,
         }
     }
 }
@@ -870,6 +897,9 @@ pub fn reward(w: &Weights, rules: &Rules, mv: &Move, result: &ClearResult) -> f3
         };
         if result.lines > 0 {
             r += w.combo_attack * rules.combo_attack(result.ren) as f32;
+        }
+        if result.ren == 0 && result.spin == Spin::None && (1..=3).contains(&lines) {
+            r += w.waste_clear;
         }
     }
     // TST を撃つと C-spin の骨組みの点(`c_spin_roof`)が消えるので、その分を返す(組んだ骨組みを撃たずに抱えないように)
@@ -1015,7 +1045,8 @@ pub fn evaluate(w: &Weights, rules: &Rules, board: &Board, back_to_back: bool, c
             fired = true;
         }
     }
-    let fired = fired && w.tslot_fired;
+    let fired_board = fired && w.fired_board;
+    let fired = fired && (w.tslot_fired || w.fired_board);
     let base = if fired { &b } else { board };
 
     // 穴と、穴の上に被さったマス(slot_relief なら、回して入れられる溝に T を置いた盤面で数える)
@@ -1050,7 +1081,11 @@ pub fn evaluate(w: &Weights, rules: &Rules, board: &Board, back_to_back: bool, c
     e += tidy * w.cell_coveredness * coveredness as f32;
 
     // テトリスの井戸の深さ
-    let (well_x, well_h, depth) = tetris_well(board);
+    let (well_x, _, depth) = tetris_well(if fired_board { base } else { board });
+    if w.bumpiness != 0.0 || w.bumpiness_sq != 0.0 {
+        let (sum, sq) = bumpiness(base, well_x);
+        e += w.bumpiness * sum as f32 + w.bumpiness_sq * sq as f32;
+    }
     // 高い時は、深すぎる分の点を `high_well_extra` に寄せていく
     let deep = if w.high_well_height > 0 { depth.saturating_sub(w.high_well_rows) as f32 } else { 0.0 };
     let high = high_ratio(w, board.max_height() + garbage.extra_height);
@@ -1081,6 +1116,9 @@ pub fn evaluate(w: &Weights, rules: &Rules, board: &Board, back_to_back: bool, c
     if top > 10 {
         e += w.height_upper_half * (top - 10) as f32;
     }
+    if w.fired_board {
+        e += w.height_upper_half * (base.max_height() + garbage.extra_height).saturating_sub(10) as f32;
+    }
     if top > 15 {
         e += w.height_upper_quarter * (top - 15) as f32;
     }
@@ -1094,6 +1132,15 @@ pub fn evaluate(w: &Weights, rules: &Rules, board: &Board, back_to_back: bool, c
     e += tidy * w.row_transitions * transitions as f32;
 
     e
+}
+
+/// 井戸の列 `well` を除いた、隣の列との高さの差の合計と、差の2乗の合計。
+fn bumpiness(board: &Board, well: usize) -> (u32, u32) {
+    let heights = (0..WIDTH).filter(|&x| x != well).map(|x| board.column_height(x));
+    heights.clone().zip(heights.skip(1)).fold((0, 0), |(sum, sq), (a, b)| {
+        let d = a.abs_diff(b);
+        (sum + d, sq + d * d)
+    })
 }
 
 /// 中あけの項目(中あけの行・左右の差・空中TSD・種3・貯めた REN の火力)。
@@ -1689,6 +1736,37 @@ mod tests {
         let with = evaluate(&w, &rules(), &board, false, &EvalContext { t_available: 1, ..Default::default() });
         let without = evaluate(&w, &rules(), &board, false, &EvalContext::default());
         assert!((with - without - w.tslot[2]).abs() < 1e-5, "TSD の溝は tslot[2] の点");
+    }
+
+    #[test]
+    fn renの始まりのただの消去だけにwaste_clearを付ける() {
+        let rules = Rules::ppt2();
+        let zero = Weights { wasted_t: 0.0, ..Weights::default() };
+        let w = Weights { waste_clear: -4.0, ..zero.clone() };
+        // 右の4列だけが空いた3段の盤面に、I を続けて寝かせて1段ずつ消す(2回目は REN の途中)
+        let mut state = tetrisai_core::PlayerState::default();
+        for x in 0..6 {
+            state.board.cols[x] = 0b111;
+        }
+        for expected in [-4.0, 0.0] {
+            let mv = *tetrisai_core::generate(&state.board, Piece::I, rules.spawn())
+                .iter()
+                .find(|m| m.soft_drop_sections == 0 && m.placement.location.sorted_cells().iter().all(|c| c.0 >= 6 && c.1 == 0))
+                .expect("右の4マスに置ける");
+            let result = state.apply(&mv.placement, &rules);
+            assert_eq!((result.lines, result.perfect_clear), (1, false));
+            assert_eq!(reward(&w, &rules, &mv, &result) - reward(&zero, &rules, &mv, &result), expected);
+        }
+    }
+
+    #[test]
+    fn 凸凹は井戸を除いて数えtsdを撃った後の盤面で見る() {
+        // 高さ 2・4・0(井戸)・4・3・3・3・3・3・3: 井戸を飛ばして |2-4| + |4-4| + |4-3| = 3、2乗は 4 + 0 + 1 = 5
+        let mut b = Board::new();
+        for (x, h) in [2, 4, 0, 4, 3, 3, 3, 3, 3, 3].into_iter().enumerate() {
+            b.cols[x] = (1u64 << h) - 1;
+        }
+        assert_eq!(bumpiness(&b, 2), (3, 5));
     }
 
     #[test]

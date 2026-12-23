@@ -29,7 +29,8 @@
 //! - `--max-width <数>`: 探索の幅の上限(既定 1024)
 //! - `--no-opening`: 序盤の作戦(TD系テンプレか素の状態を対局ごとにランダムで選ぶ。設計書 8.10)を使わない
 //! - `--speculate`: 見えているミノの先を1手予測して読む(計算が6〜7割増える。同じ幅では勝率57%で
-//!   はっきりした差が出なかったので既定では使わない。設計書 8.4)
+//!   はっきりした差が出なかったので既定では使わない。設計書 8.4)。重みのファイルの `speculate = true` でも同じ
+//! - `--threads <数>`: 1局面の読みを分担するスレッドの数(既定 1)。選ぶ手は変わらず、同じ時間で深く広く読める(2026-12-24)
 
 use std::io::{self, BufRead, Write};
 use std::path::Path;
@@ -126,6 +127,13 @@ fn main() {
     });
     let max_width: usize = arg_value(&args, "--max-width").and_then(|s| s.parse().ok()).unwrap_or(1024);
     let speculate = args.iter().any(|a| a == "--speculate");
+    let threads: usize = arg_value(&args, "--threads").and_then(|s| s.parse().ok()).unwrap_or(1).max(1);
+    if threads > 1 {
+        match rayon::ThreadPoolBuilder::new().num_threads(threads).build_global() {
+            Ok(()) => tetrisai_engine::set_search_threads(threads),
+            Err(e) => eprintln!("読みを分担するスレッドを作れないので、1つで読みます: {e}"),
+        }
+    }
     let rules = Rules::ppt2();
     // 【2026-11-01・ユーザー】序盤は TD系テンプレか素の状態をランダムで選ぶ(空の盤面を受け取るたびに選び直す)
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);

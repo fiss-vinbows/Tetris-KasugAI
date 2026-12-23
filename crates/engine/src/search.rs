@@ -21,6 +21,9 @@
 //! カウンターする)手が選ばれやすくなる。相手が次に撃てる攻撃の見積もりも、自分の高さの余裕として見る。
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use rayon::prelude::*;
 
 use crate::opening::Opening;
 use crate::strategy::Strategy;
@@ -177,6 +180,18 @@ pub struct SearchResult {
     pub depth: usize,
     /// 読み終えた局面(最後の層)
     pub leaves: Vec<Leaf>,
+}
+
+/// 探索に使うスレッドの数。1 なら並列にしない(対局を同時に何局も回す道具はこちら)。実機の bot は `--threads` で増やす
+static SEARCH_THREADS: AtomicUsize = AtomicUsize::new(1);
+/// 層の局面がこれより少なければ、分担の手間の方が大きいので1スレッドで読む
+const PARALLEL_MIN: usize = 16;
+/// この数の局面を分担するごとに、読みの中止を確かめる
+const PARALLEL_CHUNK: usize = 128;
+
+/// 探索に使うスレッドの数を決める(2026-12-24)。どの数でも選ぶ手は同じで、速さだけが変わる。
+pub fn set_search_threads(n: usize) {
+    SEARCH_THREADS.store(n.max(1), Ordering::Relaxed);
 }
 
 /// 置いたミノが全部この高さ以上なら負け(可視20行より上で固定した)。
@@ -372,18 +387,18 @@ pub fn search(
     // 低い時は整地の点を弱める(`Weights::low_tidy`)。読みの途中で切り替わらないよう、読み始めの高さで決める
     let low_root = root.state.board.max_height() + incoming_total <= weights.low_tidy_height;
     let mut nodes = 0u64;
-    let mut moves = Vec::with_capacity(64);
+    let threads = SEARCH_THREADS.load(Ordering::Relaxed);
 
     for depth in 0..depth_limit {
         let parents = &layers[depth];
         let mut children: Vec<Node> = Vec::new();
         let mut seen: HashMap<NodeKey, usize> = HashMap::new();
 
-        for (pi, parent) in parents.iter().enumerate() {
-            if cancelled() {
-                return None;
-            }
-            let Some(&current) = root.queue.get(parent.next) else { continue };
+        // 親1つから次の局面を全部作る(親どうしは独立なので、複数スレッドで分担できる)
+        let expand = |pi: usize, parent: &Node| -> Vec<(NodeKey, Node)> {
+            let mut out: Vec<(NodeKey, Node)> = Vec::new();
+            let mut moves = Vec::with_capacity(64);
+            let Some(&current) = root.queue.get(parent.next) else { return out };
             // (置くミノ, 置いた後の HOLD, 置いた後の next)
             let mut options_here: [(Piece, Option<Piece>, usize); 2] = [(current, parent.hold, parent.next + 1); 2];
             let mut count = 1;
@@ -605,7 +620,6 @@ pub fn search(
                         + battle_value(weights, &battle, outgoing, chunk, single, our_top, consumed - risen)
                         + lethal_ready_value(weights, rules, &battle, &state.board, state.back_to_back, t_known > 0)
                         + even_low_value(weights, root.state.board.max_height(), &state.board, risen + pending);
-                    nodes += 1;
 
                     let first = if depth == 0 { u32::MAX } else { parent.first };
                     let child = Node {
@@ -644,13 +658,31 @@ pub fn search(
                         // 使った時間の違いは、まだ片付いていない予告がある間だけ、先の読みに関係する
                         (t_spent, if pending > 0 { parent.ticks + 1 + lock_ticks + clear_ticks } else { 0 }),
                     );
-                    match seen.get(&key) {
-                        Some(&i) if children[i].score >= score => {}
-                        Some(&i) => children[i] = child,
-                        None => {
-                            seen.insert(key, children.len());
-                            children.push(child);
-                        }
+                    out.push((key, child));
+                }
+            }
+            out
+        };
+        let parallel = threads > 1 && parents.len() >= PARALLEL_MIN;
+        let step = if parallel { PARALLEL_CHUNK } else { 1 };
+        for (ci, chunk) in parents.chunks(step).enumerate() {
+            if cancelled() {
+                return None;
+            }
+            let made: Vec<Vec<(NodeKey, Node)>> = if parallel {
+                chunk.par_iter().enumerate().map(|(i, parent)| expand(ci * step + i, parent)).collect()
+            } else {
+                chunk.iter().enumerate().map(|(i, parent)| expand(ci * step + i, parent)).collect()
+            };
+            // まとめる順は親の順(1スレッドの時と同じ結果になる)
+            for (key, child) in made.into_iter().flatten() {
+                nodes += 1;
+                match seen.get(&key) {
+                    Some(&i) if children[i].score >= child.score => {}
+                    Some(&i) => children[i] = child,
+                    None => {
+                        seen.insert(key, children.len());
+                        children.push(child);
                     }
                 }
             }
@@ -676,13 +708,13 @@ pub fn search(
         return None; // 置ける手が無い
     }
 
-    if options.speculate {
+    if options.speculate || weights.speculate {
         let possible = root.possible_next();
         let mut leaves = std::mem::take(&mut layers[last]);
-        for node in leaves.iter_mut() {
-            if cancelled() {
-                return None;
-            }
+        // 読み終えた局面1つの点を、来うるミノの平均で付け直す
+        let rescore = |node: &mut Node| -> u64 {
+            let mut nodes = 0u64;
+            let mut moves = Vec::with_capacity(64);
             // 次の操作ミノ: まだ見えているミノが残っていればそれ、無ければ袋の残りのどれか
             let candidates: Vec<Piece> = match root.queue.get(node.next) {
                 Some(&p) => vec![p],
@@ -776,6 +808,14 @@ pub fn search(
                 sum += if best.is_finite() { best } else { -1000.0 };
             }
             node.score = sum / candidates.len() as f32;
+            nodes
+        };
+        let parallel = threads > 1 && leaves.len() >= PARALLEL_MIN;
+        for chunk in leaves.chunks_mut(if parallel { PARALLEL_CHUNK } else { 1 }) {
+            if cancelled() {
+                return None;
+            }
+            nodes += if parallel { chunk.par_iter_mut().map(rescore).sum::<u64>() } else { chunk.iter_mut().map(rescore).sum() };
         }
         layers[last] = leaves;
     }
@@ -1080,6 +1120,25 @@ mod tests {
         let options = SearchOptions { width: 32, max_depth: 6, speculate: true };
         let r = search(&root, &options, &Weights::default(), &Rules::ppt2(), &|| false).unwrap();
         assert_eq!(r.plan[0].placement, r.candidates[0].mv.placement);
+    }
+
+    #[test]
+    fn 何スレッドで読んでも同じ手と同じ点になる() {
+        rayon::ThreadPoolBuilder::new().num_threads(4).build_global().ok();
+        let rules = Rules::ppt2();
+        let weights = Weights { speculate: true, ..Weights::default() };
+        let mut root = Root { queue: vec![Piece::T, Piece::I, Piece::O, Piece::L], bag: vec![Piece::S, Piece::Z, Piece::J], ..Default::default() };
+        for (x, h) in [3, 3, 0, 4, 4, 5, 2, 2, 3, 3].into_iter().enumerate() {
+            root.state.board.cols[x] = (1u64 << h) - 1;
+        }
+        let run = |threads: usize| {
+            set_search_threads(threads);
+            let r = search(&root, &SearchOptions { width: 64, max_depth: 6, speculate: false }, &weights, &rules, &|| false).unwrap();
+            (r.nodes, r.candidates.iter().map(|c| (c.mv.placement, c.score)).collect::<Vec<_>>(), r.plan.iter().map(|m| m.placement).collect::<Vec<_>>())
+        };
+        let (one, many) = (run(1), run(4));
+        set_search_threads(1);
+        assert_eq!(one, many);
     }
 
     #[test]
