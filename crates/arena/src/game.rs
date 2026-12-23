@@ -104,6 +104,8 @@ pub fn play_game_observed(
     // 対局の開始からの時間(ms)。timed でなければ両者とも毎回置く
     let mut clock = [0u32; 2];
     let mut pending: [Option<Pending>; 2] = [None, None];
+    // 調べもの用の1手ずつの出力で、それまでに数えたせり上がりの行数
+    let mut traced_received = [0u32; 2];
 
     // 手数の上限は「置いた回数」で数える(途中の HOLD で置くのを待っただけの回は数えない)
     let mut _turn = 0;
@@ -123,6 +125,17 @@ pub fn play_game_observed(
         } else {
             [true, true]
         };
+        if config.timed {
+            // 直前の手の消去の演出が終わるまでに届いた攻撃は、次の手を決める前にせり上がっている(2026-12-23)
+            for i in 0..2 {
+                if active[i] && players[i].settle_clear(rules).unwrap_or(false) {
+                    needs_start[i] = true;
+                }
+            }
+            if players.iter().any(|p| p.loss.is_some()) {
+                break;
+            }
+        }
         for i in 0..2 {
             if !active[i] {
                 continue;
@@ -217,7 +230,7 @@ pub fn play_game_observed(
                 }
             }
             players[i].stats.template_alive.push(alive.is_some());
-            let before = (players[i].state.board.max_height(), players[i].incoming_lines(), players[i].stats.received);
+            let before = (players[i].state.board.max_height(), players[i].incoming_lines(), players[i].stats.lines);
             let started_at = switched_at.unwrap_or(decided_at);
             if config.timed {
                 players[i].set_clock(started_at, config.time_pct[i]);
@@ -229,7 +242,7 @@ pub fn play_game_observed(
                 if traced(seed) {
                     let p = &players[i];
                     eprintln!(
-                        "#{seed} {} 手{:>3} 時刻{:>6} 高さ{:>2}→{:>2} 予告{:>2}→{:>2} せり上がり+{:<2} REN{:>2} ゲージ{:>2} 送る{:>2} 中あけ{:>2} 攻撃計{:>3} パフェ{} 出現{}",
+                        "#{seed} {} 手{:>3} 時刻{:>6} 高さ{:>2}→{:>2} 予告{:>2}→{:>2} せり上がり+{:<2} REN{:>2} ゲージ{:>2} 送る{:>2} 中あけ{:>2} 攻撃計{:>3} パフェ{} 出現{} 消{} 固定まで{} 計{}",
                         ["A", "B"][i],
                         p.stats.pieces,
                         clock[i],
@@ -237,7 +250,7 @@ pub fn play_game_observed(
                         p.state.board.max_height(),
                         before.1,
                         p.incoming_lines(),
-                        p.stats.received - before.2,
+                        p.stats.received - traced_received[i],
                         p.state.consecutive_clears,
                         p.gauge,
                         outcome.send,
@@ -245,7 +258,11 @@ pub fn play_game_observed(
                         p.stats.attack,
                         p.stats.perfect_clears,
                         tetrisai_engine::shape::spawn_height(&p.state.board),
+                        p.stats.lines - before.2,
+                        outcome.lock_ms,
+                        outcome.move_ms,
                     );
+                    traced_received[i] = p.stats.received;
                 }
                 sends[i] = outcome.send;
                 sent_at[i] = started_at + outcome.lock_ms * config.time_pct[i] / 100;
@@ -376,11 +393,15 @@ mod tests {
             let bot = |i: usize| Greedy { state: PlayerState::default(), queue: Vec::new(), seen: Rc::clone(&seen[i]) };
             let (mut a, mut b) = (bot(0), bot(1));
             let mut received = [0, 0];
+            let mut last_cleared = [false, false];
             play_game_observed([&mut a, &mut b], seed, &config, &mut |i, p| {
                 let rose = p.stats.received > received[i];
                 received[i] = p.stats.received;
                 let seen = seen[i].borrow();
-                if rose {
+                // 消した手は、消去の演出が終わるまでに届いた分もせり上がるので、伝えた手数より早く上がる(2026-12-23)
+                let cleared = p.state.consecutive_clears > 0 || std::mem::replace(&mut last_cleared[i], false);
+                last_cleared[i] = p.state.consecutive_clears > 0;
+                if rose && !cleared {
                     // せり上がったのは、次の固定までに届くと伝えた攻撃(1手の時間は見込みなので、1手のずれは許す)
                     rises += 1;
                     assert!(seen[0].1 <= 1, "{seen:?}");

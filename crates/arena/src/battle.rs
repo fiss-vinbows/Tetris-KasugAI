@@ -175,6 +175,8 @@ pub struct Player {
     pub block_margin: u32,
     /// 今の手を決めた時刻(ms)と、手の時間の割合(%)。時間ありの対局で `set_clock` が入れる
     clock: (u32, u32),
+    /// 直前にラインを消した手の、演出が終わる時刻(ms)。それまでに届く攻撃は `settle_clear` でせり上げる(2026-12-23)
+    clearing_until: Option<u32>,
 }
 
 impl Player {
@@ -192,6 +194,7 @@ impl Player {
             loss: None,
             block_margin: 0,
             clock: (0, 100),
+            clearing_until: None,
         };
         p.refill(sequence);
         p
@@ -255,6 +258,27 @@ impl Player {
             if let Some(arrive) = g.arrive_ms {
                 // 次に置く手の固定は約1手分先。それまでに届くなら 0
                 g.delay = arrive.saturating_sub(now_ms + one).div_ceil(one);
+            }
+        }
+    }
+
+    /// 時間ありの対局で、次の手を決める前に呼ぶ。直前の手でラインを消していたら、置いた時にはまだ送られていなかった攻撃のうち、
+    /// 消去の演出が終わるまでに届いた分をせり上げる(ソフトドロップの手は決めてから固定まで長いので起きる)。せり上がったら true
+    pub fn settle_clear(&mut self, rules: &Rules) -> Result<bool, Loss> {
+        let Some(until) = self.clearing_until.take() else { return Ok(false) };
+        self.mark_arrived(until);
+        let result = self.rise(rules);
+        if let Err(loss) = result {
+            self.loss = Some(loss);
+        }
+        result
+    }
+
+    /// 時刻 `until`(ms)までに届く攻撃を、せり上がれる印(delay = 0)にする。
+    fn mark_arrived(&mut self, until: u32) {
+        for g in self.incoming.iter_mut() {
+            if let Some(arrive) = g.arrive_ms {
+                g.delay = (arrive > until) as u32;
             }
         }
     }
@@ -392,20 +416,16 @@ impl Player {
             _ => {}
         }
 
-        // 【2026-11-08・実機 debug_log_20261108_222319(フレームに合わせたキー入力)の中央値に当てはめた】キー1回 33ms
-        // (移動・回転 + ハードドロップ)と、それ以外(出現待ち・思考)130ms。ハードドロップだけの手は約4キーで 268ms。
-        // 消すと演出で +600ms。ソフトドロップはフレーム数で離す(落ち始め4 + 1段2 + 余裕4 フレーム)ので +100ms と1段 33ms
-        // (以前は ハードドロップの手 370ms・消去 +650ms・ソフトドロップ +300ms と1段 25ms: debug_log_20261107_150112)
         let lock_ms = move_ms_without_clear(&mv, rules);
-        let move_ms = lock_ms + if result.lines > 0 { 600 } else { 0 };
+        let clear_ms = clear_animation_ms(result.lines, result.perfect_clear);
+        let move_ms = lock_ms + clear_ms;
         let mut outcome = Outcome { used_hold, revealed, blocked, move_ms, lock_ms, ..Default::default() };
-        // この手の固定までに届いた攻撃は、今せり上がれる
-        let locked_at = self.clock.0 + lock_ms * self.clock.1 / 100;
-        for g in self.incoming.iter_mut() {
-            if let Some(arrive) = g.arrive_ms {
-                g.delay = (arrive > locked_at) as u32;
-            }
-        }
+        // この手の固定までに届いた攻撃は、今せり上がれる。ラインを消した手は、演出が終わるまでに届く分もせり上がる
+        // (次に消して相殺する機会は、その後のミノまで来ない。2026-12-23)
+        let during_clear = result.lines > 0 && rules.garbage.rise_during_clear;
+        let until = self.clock.0 + if during_clear { move_ms } else { lock_ms } * self.clock.1 / 100;
+        self.clearing_until = during_clear.then_some(until);
+        self.mark_arrived(until);
         if result.lines > 0 {
             let mut attack = result.attack;
             if rules.garbage.cancel_incoming_first {
@@ -502,12 +522,25 @@ impl Player {
 }
 
 /// 手にかかる実機の時間(ms)のうち、消去の演出(+600ms)を除いた分。
-/// 【2026-11-08・実機 debug_log_20261108_222319(フレームに合わせたキー入力)の中央値に当てはめた】キー1回 33ms
-/// (移動・回転 + ハードドロップ)と、それ以外(出現待ち・思考)130ms。ソフトドロップはフレーム数で離す
-/// (落ち始め4 + 1段2 + 余裕4 フレーム)ので +100ms と1段 33ms
+/// 【2026-12-23・実機 12/21〜22 の約2万手の平均に当てはめた】キー1回 28ms(移動・回転 + ハードドロップ)と、
+/// それ以外(出現待ち・思考)110ms で、消さない手は平均 227ms。ソフトドロップは +100ms と1段 29ms
+/// (11/08 の全自動ではキー1回 33ms・それ以外 130ms・ソフトドロップ1段 33ms だった)
 fn move_ms_without_clear(mv: &tetrisai_core::Move, rules: &Rules) -> u32 {
     let drop_rows = (rules.spawn().y - mv.placement.location.y).max(0) as u32;
-    130 + 33 * (mv.inputs as u32 + 1) + if mv.soft_drop_sections > 0 { 100 + 33 * drop_rows } else { 0 }
+    110 + 28 * (mv.inputs as u32 + 1) + if mv.soft_drop_sections > 0 { 100 + 29 * drop_rows } else { 0 }
+}
+
+/// 消去の演出の時間(ms)。出現待ちの中央値から、消さない手の出現待ち(100ms)を引いた値。
+/// 【2026-12-23・実機 12/21〜22 の約5千回】1列 700・2列と3列 784・4列 867・パフェ 117ms。Tスピンも同じ列数の消去と同じ
+/// (以前は全部 600ms とみなしていた)
+fn clear_animation_ms(lines: u32, perfect_clear: bool) -> u32 {
+    match lines {
+        0 => 0,
+        _ if perfect_clear => 17,
+        1 => 600,
+        2 | 3 => 684,
+        _ => 767,
+    }
 }
 
 #[cfg(test)]
@@ -644,7 +677,7 @@ mod tests {
     #[test]
     fn 時間ありの攻撃は約1秒後の固定でせり上がる() {
         let rules = rules();
-        assert_eq!(rules.garbage.delay_ms, 900);
+        assert_eq!(rules.garbage.delay_ms, 910);
         let (mut p, mut seq) = player(Board::new(), &[Piece::O; 6]);
         p.receive_at(2, &rules, 1000);
         // 1手 約250ms: 時刻 1000・1250・1500 に決めた手の固定(約250ms 後)はまだ届く前、1800 に決めた手で届く
@@ -654,6 +687,37 @@ mod tests {
             let r = p.place(&at(Piece::O, Rotation::North, x, 0), &rules, &mut seq).unwrap();
             assert_eq!(r.garbage_rose, rose, "時刻 {now}");
         }
+    }
+
+    #[test]
+    fn 消去の演出の間に届いた攻撃もせり上がる() {
+        // 2026-12-23: 実機では、消した手の固定の後、演出(ダブルは 684ms)が終わるまでに届いた分もその場でせり上がる
+        let board = Board::from_rows(&["#########.", "#########."]);
+        let i = at(Piece::I, Rotation::East, 9, 2); // ダブル(攻撃1)。上に2マス残る
+        let rules = rules();
+        assert!(rules.garbage.rise_during_clear);
+        let run = |rules: &Rules, sent: u32| {
+            let (mut p, mut seq) = player(board, &[Piece::I]);
+            p.receive_at(4, rules, sent);
+            p.set_clock(1000, 100);
+            let r = p.place(&i, rules, &mut seq).unwrap();
+            (r.garbage_rose, p.stats.received)
+        };
+        // 1000 に決めた手は約 1250 に固定し、約 1930 に演出が終わる
+        assert_eq!(run(&rules, 800), (true, 3), "1710 に届く: 演出の間なので、相殺の残り3行が上がる");
+        assert_eq!(run(&rules, 1100), (false, 0), "2010 に届く: 次のミノが出た後なので、まだ上がらない");
+        let mut old = rules.clone();
+        old.garbage.rise_during_clear = false;
+        assert_eq!(run(&old, 800), (false, 0), "以前の規則では、固定までに届いた分だけ");
+
+        // 置いた後で送られたと分かった攻撃も、演出が終わるまでに届くなら次の手の前に上がる
+        let (mut p, mut seq) = player(board, &[Piece::I, Piece::O]);
+        p.set_clock(1000, 100);
+        p.place(&i, &rules, &mut seq).unwrap();
+        p.receive_at(2, &rules, 900);
+        assert_eq!(p.settle_clear(&rules), Ok(true));
+        assert_eq!(p.stats.received, 2);
+        assert_eq!(p.settle_clear(&rules), Ok(false), "1回だけ");
     }
 
     #[test]
