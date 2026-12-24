@@ -43,6 +43,29 @@
 target/release/tetrisai-arena.exe --games 256 --a-weights config/weights/b2b.toml --a-opening td --block-margin 1 --timed --threads 12
 ```
 
+### Fenrir
+
+`fenrir` は、Garruk から学習し直し、まだ見えていない NEXT を予測する読みを足した重みです(2026-12-24、v1.3.0)。Cold Clear 2 より手ごわい lemon-tea-2 に勝つことを目標にしました。
+
+- **見えていない NEXT の予測**: 実機では、最後の NEXT は手を決める直前まで見えません。そこで、来うるミノごとの答えを先に用意しておき、見えた瞬間に使います(`next_table`)。その先に来るミノも2手先まで予測します(`speculate`・`speculate_deep`)
+- **C4W の組み方**: C4W を組む間の重みを選び直し、その間は探索の幅を32までにしました(`width_cap`)
+- **弱い消去を減らす**: ただの1〜2段消しを減らし、T を TSD に使う配分にしました
+
+思考エンジンも直しました。
+
+- 新しい NEXT が届いた時に、深く読んだ手を浅い手で上書きしていた不具合を直しました
+- 置き場所の生成と形の判定を速くし、探索全体が約2倍の速さになりました(選ぶ手は同じ)
+- 攻撃の行数と届くまでの時間を、実機のログに合わせました(REN の攻撃は 10〜12REN が4行・13REN から5行、パフェは REN と B2B を足さず10行)
+
+成績は次のとおりです(どれも開幕 `td`)。対戦シミュレーターは、どちらかが倒れるまで、1手 0.1秒で、NEXT を実機と同じ順番で渡して打ちました。シミュレーターの規則も実機に合わせ直したので、以前の版の数字とは比べられません。
+
+- 対戦シミュレーター: lemon-tea-2 に132局で **84.8%**(95%信頼区間 78〜90%)、Cold Clear 2 に66局で **93.9%**(同 85〜98%)
+- 実機(ぷよテト2、UED の全自動、相手は lemon-tea-2): 10勝1敗、置きミス 0回(2,569手)。その前の12局は6勝6敗でした。ラインを消した後の手を、最後の NEXT が見える前に決めてしまう全自動の不具合があり、直した後が10勝1敗です
+
+ただの1〜2段消しは、まだ lemon-tea-2 より多く(100手あたり 2.0回 対 1.3回)、C4W を高く積んだ所で相手のパフェを受けると負けやすい弱点も残っています。
+
+開幕は `td` で使います(`--opening td+style=fenrir`)。
+
 ### Garruk
 
 `garruk` は、Birds に、実機で見つかった癖の直しを足した重みです(2026-12-20、v1.2.4)。
@@ -194,7 +217,7 @@ target/release/tetrisai-bot.exe --config config/weights/run16.toml --opening no_
 
 `--opening` の値は `default`・`random`・`no_c4w`(開幕C4Wを除く)・`td`・`tsd`・`seed3`・`pco`(開幕パフェ)・`ban_c4w`(開幕も中盤も C4W を組まない。相手の C4W には早撃ちで答える)です。
 
-細かく選ぶ時は「`td+tsd+seed3+pco`」のように開幕を `+` でつなぎます(対局ごとに均等に選ぶ。`pco` は組める見込みがあれば先に狙う。何も選ばない時は `plain`)。`no_mid_c4w` を足すと中盤も C4W を使いません(開幕C4W を選んだ局を除く)。`style=名前` を足すと、`--config` と同じフォルダの `styles.toml` で引いた重み(`standard` は run16、`b2b` は B2B 重視、`rydia` は Rydia、`kain` は Kain、`rocbouquet` は Rocbouquet、`edge` は Edge、`noel` は Noel、`birds` は Birds、`garruk` は Garruk)を `--config` の代わりに読みます(例: `--opening td+tsd+no_mid_c4w+style=b2b`)。ほかのオプションは `crates/bot/src/main.rs` の先頭に書いてあります。
+細かく選ぶ時は「`td+tsd+seed3+pco`」のように開幕を `+` でつなぎます(対局ごとに均等に選ぶ。`pco` は組める見込みがあれば先に狙う。何も選ばない時は `plain`)。`no_mid_c4w` を足すと中盤も C4W を使いません(開幕C4W を選んだ局を除く)。`style=名前` を足すと、`--config` と同じフォルダの `styles.toml` で引いた重み(`standard` は run16、`b2b` は B2B 重視、`rydia` は Rydia、`kain` は Kain、`rocbouquet` は Rocbouquet、`edge` は Edge、`noel` は Noel、`birds` は Birds、`garruk` は Garruk、`fenrir` は Fenrir)を `--config` の代わりに読みます(例: `--opening td+tsd+no_mid_c4w+style=b2b`)。ほかのオプションは `crates/bot/src/main.rs` の先頭に書いてあります。
 
 [UED](https://github.com/fiss-vinbows/Universal_Engine_Dock) には KasugAI の bot と重みが同梱されています。新しい版は [Releases](https://github.com/fiss-vinbows/Tetris-KasugAI/releases) に、UED に登録して使う思考エンジンとして置いています(v1.0.0 から。それより前は TBA のプラグインでした)。zip の中の README.txt の手順で、UED の「エンジンの登録…」から同梱の KasugAI を差し替えます。配布物は `python tools/package_engine.py <版> <コードネーム>` で作ります。
 
@@ -214,6 +237,7 @@ target/release/tetrisai-bot.exe --config config/weights/run16.toml --opening no_
 | `config/weights/noel.toml` | Noel(Edge に C4W の安全度・開幕の見通し・井戸とテトリスの先延ばしの評価を足して学習。開幕 `td` で使う。v1.2.2 のおすすめ) |
 | `config/weights/birds.toml` | Birds(Noel に中盤でも C4W を組み直す仕組みなどを足したもの。開幕 `seed3` か `td` で使う。v1.2.3 のおすすめ) |
 | `config/weights/garruk.toml` | Garruk(Birds に、長い REN を切らないなど、実機で見つかった癖の直しを足したもの。開幕 `td` で使う。v1.2.4 のおすすめ) |
+| `config/weights/fenrir.toml` | Fenrir(Garruk から学習し直し、まだ見えていない NEXT の予測を足したもの。開幕 `td` で使う。v1.3.0 のおすすめ) |
 
 古い重みも、調べた時の記録として残しています。どれが何かは各ファイルの先頭にあります。
 

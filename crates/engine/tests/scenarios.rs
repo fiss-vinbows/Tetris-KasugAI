@@ -882,3 +882,22 @@ fn 配るgarrukの重みに実機の癖の直しが入っている() {
     }
     assert!(open.low_clear < 0.0 && open.side_hole < 0.0);
 }
+
+/// 配る重み fenrir.toml(v1.3.0)は、まだ見えていない NEXT を予測して読み、C4W の安全度と実機の癖の直しを4つの重みすべてに残している
+#[test]
+fn 配るfenrirの重みは先のミノを予測し安全度と癖の直しを残す() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/weights/fenrir.toml");
+    let fenrir: Weights = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(fenrir.codename, "Fenrir");
+    let open = fenrir.c4w_open.as_deref().unwrap();
+    let counter = fenrir.counter.as_deref().unwrap();
+    let danger = fenrir.danger.as_deref().unwrap();
+    for w in [&fenrir, danger] {
+        assert_eq!((w.next_table, w.speculate_deep, w.speculate_keep), (32, 8, 2));
+    }
+    assert_eq!(open.width_cap, 32, "C4W を組む間は、幅を広げると弱くなる");
+    for w in [&fenrir, open, counter, danger] {
+        assert!(w.speculate && w.clear_clock && w.c4w_safety);
+        assert!(w.ren_cut_on < 0.0 && w.ren_cut_on_min == 7 && w.mid_air_stop <= -100.0);
+    }
+}

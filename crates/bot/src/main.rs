@@ -745,6 +745,10 @@ mod tests {
             ("kain", "KasugAI_Kain"),
             ("rocbouquet", "KasugAI_Rocbouquet"),
             ("edge", "KasugAI_Edge"),
+            ("noel", "KasugAI_Noel"),
+            ("birds", "KasugAI_Birds"),
+            ("garruk", "KasugAI_Garruk"),
+            ("fenrir", "KasugAI_Fenrir"),
         ] {
             let path = style_weights(real.to_str(), style).unwrap();
             let w = load_weights(Some(&path)).unwrap_or_else(|e| panic!("{style}: {e}"));

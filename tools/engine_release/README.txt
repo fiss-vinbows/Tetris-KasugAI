@@ -3,13 +3,14 @@ UED(Universal Engine Dock)に登録して使う、ぷよぷよテトリス2 の�
 
 中身(kasugai フォルダ)
   tetrisai-bot.exe   KasugAI 本体(Tetris Bot Protocol 対応、Windows 64ビット)
-  garruk.toml        評価の重み Garruk(おすすめ。開幕は TDテンプレで使う)
-  birds.toml         評価の重み Birds(ひとつ前の版のおすすめ。開幕は開幕C4W か TDテンプレで使う)
-  noel.toml          評価の重み Noel(ふたつ前の版のおすすめ)
-  edge.toml          評価の重み Edge(みっつ前の版のおすすめ)
-  rocbouquet.toml    評価の重み Rocbouquet(よっつ前の版のおすすめ)
-  kain.toml          評価の重み Kain(いつつ前の版のおすすめ)
-  rydia.toml         評価の重み Rydia(むっつ前の版のおすすめ)
+  fenrir.toml        評価の重み Fenrir(おすすめ。開幕は TDテンプレで使う)
+  garruk.toml        評価の重み Garruk(ひとつ前の版のおすすめ。開幕は TDテンプレで使う)
+  birds.toml         評価の重み Birds(ふたつ前の版のおすすめ。開幕は開幕C4W か TDテンプレで使う)
+  noel.toml          評価の重み Noel(みっつ前の版のおすすめ)
+  edge.toml          評価の重み Edge(よっつ前の版のおすすめ)
+  rocbouquet.toml    評価の重み Rocbouquet(いつつ前の版のおすすめ)
+  kain.toml          評価の重み Kain(むっつ前の版のおすすめ)
+  rydia.toml         評価の重み Rydia(ななつ前の版のおすすめ)
   b2b.toml           評価の重み B2B 重視
   run16.toml         評価の重み 標準
   styles.toml        打ち方の名前と重みのファイルの対応
@@ -20,21 +21,23 @@ UED(Universal Engine Dock)に登録して使う、ぷよぷよテトリス2 の�
   2. UED のメイン画面で「エンジンの登録…」を押し、ゲーム種別「テトリス」を選びます。
   3. 一覧の「KasugAI」を選んで「変更…」を押し、次のように答えます。
      - 実行ファイル: kasugai フォルダの tetrisai-bot.exe
-     - 評価の重み: 「はい」を選び、kasugai フォルダの garruk.toml
+     - 評価の重み: 「はい」を選び、kasugai フォルダの fenrir.toml
   4. 「Save」を押します。
   名前が「KasugAI」のままなので、UED の KasugAI だけの開幕の指定も、そのまま使えます。
   配布物の KasugAI に戻す時は、一覧で選んで「同梱に戻す」を押します。
 
 別の名前で足す時
-  「エンジンの登録…」の「追加…」で、実行ファイルに tetrisai-bot.exe、評価の重みに garruk.toml を選びます。
+  「エンジンの登録…」の「追加…」で、実行ファイルに tetrisai-bot.exe、評価の重みに fenrir.toml を選びます。
   この時は KasugAI だけの開幕の指定が使えないので、起動引数に「--opening td」のように書きます。
 
 打ち方を切り替える
   bot の --opening に「style=名前」を混ぜると、styles.toml で引いた重みを使います
-  (例: --opening td+style=garruk、--opening td+style=b2b)。名前は garruk・birds・noel・edge・rocbouquet・kain・rydia・b2b・standard です。
+  (例: --opening td+style=fenrir、--opening td+style=b2b)。名前は fenrir・garruk・birds・noel・edge・rocbouquet・kain・rydia・b2b・standard です。
   styles.toml は、登録した重み(--config)と同じフォルダのものを読みます。重みは kasugai フォルダの中のものを選んでください。
 
 強さの目安(対戦シミュレーター、Cold Clear 2 の思考 100ms)
+  Fenrir、開幕 TDテンプレ: 66局で 93.9%。Cold Clear 2 より手ごわい lemon-tea-2 には 132局で 84.8%(どちらかが倒れるまで打つ条件。
+    1手 0.1秒で、NEXT を実機と同じ順番で渡す。シミュレーターの規則も実機に合わせ直したので、下の数字とは直接は比べられません)
   Garruk、開幕 TDテンプレ: 512局で 82.4%(どちらかが倒れるまで打つ条件。同じ条件の Birds は 256局で 82.8%)
   Birds、開幕C4W: 300局で 89.3%、開幕 TDテンプレ: 100局で 85.0%(どちらかが倒れるまで打つ条件。Cold Clear 2 が置けない手を出して
     負けになった局を除くと 82.2% と 77.9%。下の数字とは測る条件が違うので、直接は比べられません)
@@ -46,6 +49,7 @@ UED(Universal Engine Dock)に登録して使う、ぷよぷよテトリス2 の�
   B2B 重視、開幕 TDテンプレ: 64.4%(1000局、引き分けを除く)
   実機(ぷよテト2、UED の全自動)では、Rydia が Cold Clear 2 に5勝1敗(6局)、Noel の先延ばしの減点を足す前の重みが5勝2敗(7局)、Birds が開幕C4W で2勝0敗(2局)、
     Garruk の元の重み(C4W を組む間の、相手のパフェへの警戒を足す前)が開幕 TDテンプレで10勝2敗(12局)でした。
+    Fenrir は開幕 TDテンプレで lemon-tea-2 に10勝1敗(11局)です。その前に、UED の全自動の不具合を直す前の12局では6勝6敗でした。
 
 動作環境: Windows 10/11(64ビット)、エンジンの登録がある UED
 ソース: https://github.com/fiss-vinbows/Tetris-KasugAI
