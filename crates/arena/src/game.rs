@@ -23,6 +23,15 @@ pub struct GameConfig {
     /// 0 でなければ、新しく見えたミノを手と一緒には伝えず、考える時間の後(ミノが出た時)に伝えて、この時間だけ待ってから手を聞く。
     /// 実機の全自動と同じ順番(2026-12-23。手を聞くのはミノが出てから中央値5ミリ秒後)。別スレッドで考え続ける bot だけ
     pub late_next: Duration,
+    /// おじゃまがせり上がった後、せり上がった盤面で考えられる時間。実機の全自動は、次のミノを置く直前に盤面のずれに気づいて局面を
+    /// 渡し直し、ふだんより短い時間だけ考えさせてから置く(2026-12-24 の実機: 中央値42ミリ秒。読みは約3分の1で、手もその分遅れる)。
+    /// 0 なら再現しない(ほかの手と同じだけ考えられる)。timed で、別スレッドで考え続ける bot だけ
+    pub rise_think: Duration,
+    /// ラインを消した後の手を、消去の演出の途中(最後の NEXT が見える前)に決めて、見えた後も変えない側(A, B)。2026-12-24 までの
+    /// 実機の全自動の動き(先行入力のために先に決めていた)。`late_next` が 0 でなく、別スレッドで考え続ける bot だけ
+    pub decide_in_clear: [bool; 2],
+    /// ラインを消した後の手の思考時間。実機では消去の演出(約0.7秒)の間も考えられる。0 なら `think` と同じ
+    pub clear_think: Duration,
     /// 1人あたりの手数の上限(超えたら引き分け。`adjudicate` なら判定)
     pub max_pieces: u32,
     /// 手数の上限に達したら、危なさ(盤面の高さ + 残っている予告の行数)の小さいほうを勝ちにする。
@@ -161,6 +170,14 @@ pub fn play_game_observed(
 
     let [a, b] = bots;
     let mut bots = [a, b];
+    // せり上がりに気づいて考え直す分、手が遅れる時間(ms)(`GameConfig::rise_think`)
+    let rise_delay = [0, 1].map(|i: usize| {
+        if config.timed && bots[i].thinks_in_background() {
+            config.rise_think.saturating_sub(config.late_next).as_millis() as u32 * config.time_pct[i] / 100
+        } else {
+            0
+        }
+    });
 
     // 対局の開始からの時間(ms)。timed でなければ両者とも毎回置く
     let mut clock = [0u32; 2];
@@ -191,17 +208,26 @@ pub fn play_game_observed(
         };
         if config.timed {
             // 直前の手の消去の演出が終わるまでに届いた攻撃は、次の手を決める前にせり上がっている(2026-12-23)
+            let mut delayed = false;
             for i in 0..2 {
                 if active[i] && players[i].settle_clear(rules).unwrap_or(false) {
-                    needs_start[i] = true;
                     shown[i].push_back(Shown { at: clock[i], seen: players[i].seen(), sent: Vec::new() });
+                    if !needs_start[i] && rise_delay[i] > 0 {
+                        clock[i] += rise_delay[i];
+                        delayed = true;
+                    }
+                    needs_start[i] = true;
                 }
             }
             if players.iter().any(|p| p.loss.is_some()) {
                 break;
             }
+            if delayed {
+                continue; // 考え直す分だけ遅れたので、どちらが先に置くかを選び直す
+            }
         }
         let mut late: [Vec<Piece>; 2] = [Vec::new(), Vec::new()];
+        let mut think = config.think;
         for i in 0..2 {
             if !active[i] {
                 continue;
@@ -215,7 +241,7 @@ pub fn play_game_observed(
                 _ if !config.timed => u32::MAX,
                 InfoAt::Decided => u32::MAX,
                 InfoAt::Spawn => clock[i],
-                InfoAt::LastLock if needs_start[i] => clock[i],
+                InfoAt::LastLock if needs_start[i] => clock[i].saturating_sub(rise_delay[i]),
                 InfoAt::LastLock => locked[i],
             };
             let incoming: Vec<_> = players[i].incoming.iter().filter(|g| g.sent_ms.is_none_or(|at| at <= now)).copied().collect();
@@ -227,10 +253,18 @@ pub fn play_game_observed(
                 continue;
             }
             if needs_start[i] {
+                if rise_delay[i] > 0 && players[i].stats.pieces > 0 {
+                    // せり上がりに気づくまでは、せり上がる前の盤面を考えている
+                    think = config.rise_think.min(config.think);
+                    sleep(config.think - think);
+                }
                 let bag_state = players[i].bag_state(&mut sequences[i]);
                 bots[i].start(&players[i], &bag_state)?;
                 needs_start[i] = false;
             } else if let Some((placement, new_pieces)) = &last[i] {
+                if !config.clear_think.is_zero() && !config.decide_in_clear[i] && players[i].state.consecutive_clears > 0 {
+                    think = config.clear_think;
+                }
                 if !config.late_next.is_zero() && bots[i].thinks_in_background() {
                     bots[i].play(placement, &[])?;
                     late[i] = new_pieces.clone();
@@ -242,7 +276,14 @@ pub fn play_game_observed(
             bots[i].update_battle(&view)?;
         }
         if bots.iter().any(|b| b.thinks_in_background()) {
-            sleep(config.think);
+            sleep(think);
+        }
+        let mut suggested = [None, None];
+        for i in 0..2 {
+            // 直前の手でラインを消していて、新しいミノをまだ伝えていない: 演出の途中に決める
+            if config.decide_in_clear[i] && !late[i].is_empty() && players[i].state.consecutive_clears > 0 {
+                suggested[i] = bots[i].suggest()?;
+            }
         }
         if late.iter().any(|l| !l.is_empty()) {
             for i in 0..2 {
@@ -255,9 +296,8 @@ pub fn play_game_observed(
             }
         }
 
-        let mut suggested = [None, None];
         for i in 0..2 {
-            if !active[i] || pending[i].is_some() {
+            if !active[i] || pending[i].is_some() || suggested[i].is_some() {
                 continue;
             }
             for _ in 0..SUGGEST_RETRIES {
@@ -371,6 +411,9 @@ pub fn play_game_observed(
                 // 途中で HOLD したら、その時から新しいミノを出して置き直す。そうでなければ手を決めた時から数える
                 clock[i] = started_at + ms * config.time_pct[i] / 100;
                 needs_start[i] = outcome.garbage_rose || outcome.blocked;
+                if needs_start[i] {
+                    clock[i] += rise_delay[i];
+                }
                 locked[i] = sent_at[i];
                 if config.timed {
                     shown[i].push_back(Shown { at: sent_at[i], seen: players[i].seen(), sent: Vec::new() });
@@ -495,12 +538,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn 時間ありの対局では攻撃が約1秒後に届く() {
-        let config = GameConfig {
+    /// 思考時間なしの、時間ありの対局
+    fn timed_config() -> GameConfig {
+        GameConfig {
             rules: Rules::ppt2(),
             think: Duration::ZERO,
             late_next: Duration::ZERO,
+            rise_think: Duration::ZERO,
+            decide_in_clear: [false; 2],
+            clear_think: Duration::ZERO,
             max_pieces: 400,
             adjudicate: false,
             block_margin: 0,
@@ -508,7 +554,70 @@ mod tests {
             time_pct: [100, 100],
             info: [InfoAt::Decided; 2],
             midhold: [0, 0],
-        };
+        }
+    }
+
+    /// `Greedy` を、別スレッドで考え続ける bot として扱わせる。直前の手で消したか・新しいミノを聞く前に伝えられたかを数える
+    struct Background {
+        inner: Greedy,
+        told: bool,
+        /// [消さなかった手の後, 消した手の後] の、(伝えられてから決めた回数, 伝えられる前に決めた回数)
+        order: Rc<RefCell<[(u32, u32); 2]>>,
+    }
+
+    impl Agent for Background {
+        fn start(&mut self, player: &Player, bag: &[Piece]) -> io::Result<()> {
+            self.told = true;
+            self.inner.start(player, bag)
+        }
+        fn play(&mut self, placement: &Placement, new_pieces: &[Piece]) -> io::Result<()> {
+            self.told = !new_pieces.is_empty();
+            self.inner.play(placement, new_pieces)
+        }
+        fn new_pieces(&mut self, new_pieces: &[Piece]) -> io::Result<()> {
+            self.told = true;
+            self.inner.queue.extend(new_pieces);
+            Ok(())
+        }
+        fn suggest(&mut self) -> io::Result<Option<Placement>> {
+            let slot = &mut self.order.borrow_mut()[(self.inner.state.consecutive_clears > 0) as usize];
+            if self.told {
+                slot.0 += 1;
+            } else {
+                slot.1 += 1;
+            }
+            self.inner.suggest()
+        }
+        fn thinks_in_background(&self) -> bool {
+            true
+        }
+        fn name(&self) -> String {
+            "background".into()
+        }
+    }
+
+    #[test]
+    fn 消した後の手だけを最後のnextが見える前に決めさせられる() {
+        let config = GameConfig { late_next: Duration::from_nanos(1), decide_in_clear: [true, false], ..timed_config() };
+        let order = [Rc::new(RefCell::new([(0, 0); 2])), Rc::new(RefCell::new([(0, 0); 2]))];
+        for seed in 1..=5 {
+            let bot = |i: usize| Background {
+                inner: Greedy { state: PlayerState::default(), queue: Vec::new(), seen: Rc::default() },
+                told: false,
+                order: Rc::clone(&order[i]),
+            };
+            let (mut a, mut b) = (bot(0), bot(1));
+            play_game([&mut a, &mut b], seed, &config).unwrap();
+        }
+        let ([a, a_clear], [b, b_clear]) = (*order[0].borrow(), *order[1].borrow());
+        assert!(a.0 > 0 && a.1 == 0, "消していない手の後は、見えてから決める {a:?}");
+        assert!(a_clear.1 > 0, "消した後は、見える前に決める {a_clear:?}");
+        assert!(b.0 > 0 && b_clear.0 > 0 && b.1 + b_clear.1 == 0, "指定していない側は、いつも見えてから決める {b:?} {b_clear:?}");
+    }
+
+    #[test]
+    fn 時間ありの対局では攻撃が約1秒後に届く() {
+        let config = timed_config();
         let (mut flying, mut rises) = (0, 0);
         for seed in 1..=10 {
             let seen = [Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new()))];

@@ -10,6 +10,11 @@
 //!   --late-next-ms <ミリ秒>  新しく見えたミノを、思考時間の後に伝えて、この時間だけ待ってから手を聞く(実機の全自動と同じ順番。
 //!                       実機の中央値は 5。既定 0 = 手と一緒に伝える)。--a-weights / --b-weights の側は、新しく見えた
 //!                       ミノを知らないまま手を決める(数ミリ秒では読みに入らないため)
+//!   --rise-think-ms <ミリ秒>  --timed の時、おじゃまがせり上がった盤面を考えられる時間(2026-12-24)。実機の全自動は次のミノを置く
+//!                       直前に気づいて考え直すので、ふだんより短く、手もその分遅れる(実機の中央値は 42。既定 0 = 再現しない)
+//!   --decide-in-clear <A|B|AB>  その側は、ラインを消した後の手を、最後の NEXT が見える前に決める(2026-12-24 までの実機の全自動の動き。
+//!                       --late-next-ms の時だけ)
+//!   --clear-think-ms <ミリ秒>  ラインを消した後の手の思考時間(実機は消去の演出の約0.7秒の間も考えられる。既定 0 = --think-ms と同じ)
 //!   --info <lock|spawn|decided>  --timed の時、相手の攻撃と盤面をいつの時点のもので bot に見せるか(2026-12-24)。
 //!                       lock(既定)= 自分の直前の手を固定した時までに相手が固定した手だけ(実機の全自動と同じ)、
 //!                       spawn = 自分のミノが出た時まで、decided = 相手が決めた手を固定する前から見せる(前のシミュレーター)。
@@ -194,6 +199,9 @@ fn main() {
         rules: Rules::ppt2(),
         think: Duration::from_millis(num("--think-ms", 100)),
         late_next: Duration::from_millis(num("--late-next-ms", 0)),
+        rise_think: Duration::from_millis(num("--rise-think-ms", 0)),
+        clear_think: Duration::from_millis(num("--clear-think-ms", 0)),
+        decide_in_clear: ["A", "B"].map(|side| get("--decide-in-clear").is_some_and(|s| s.contains(side))),
         max_pieces: num("--max-pieces", 500) as u32,
         adjudicate: args.iter().any(|a| a == "--adjudicate"),
         block_margin: num("--block-margin", 0) as u32,

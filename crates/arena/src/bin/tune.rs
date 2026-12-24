@@ -325,6 +325,9 @@ fn main() {
     let config = GameConfig {
         rules: rules.clone(),
         late_next: Duration::ZERO,
+        rise_think: Duration::ZERO,
+        decide_in_clear: [false; 2],
+        clear_think: Duration::ZERO,
         think: if vs_cc2.is_some() { Duration::from_millis(num("--think-ms", 100.0) as u64) } else { Duration::ZERO },
         max_pieces: num("--max-pieces", 300.0) as u32,
         adjudicate: true,
