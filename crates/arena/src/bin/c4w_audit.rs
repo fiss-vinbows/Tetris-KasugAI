@@ -153,7 +153,7 @@ fn main() {
                         bot.play(pl, new).unwrap();
                     }
                     let incoming: Vec<_> = players[s].incoming.iter().copied().collect();
-                    let view = BattleView { incoming: &incoming, gauge: players[s].gauge, opponent: &players[1 - s] };
+                    let view = BattleView { incoming: &incoming, gauge: players[s].gauge, opponent: players[1 - s].seen() };
                     let bot: &mut dyn Agent = if s == 0 { &mut a } else { &mut b };
                     bot.update_battle(&view).unwrap();
                 }

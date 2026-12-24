@@ -165,6 +165,16 @@ pub struct Outcome {
 /// 届くまでの時間を手数の見込みに直す時の、消さない手1手の時間(ms)。全自動が実機で伝える時の値と同じ(2026-12-16)
 const FLIGHT_MOVE_MS: u32 = 250;
 
+/// 相手から見える、ある時刻の様子(盤面・B2B・REN・予告・攻撃ゲージ)。
+#[derive(Clone, Copy, Debug)]
+pub struct Seen {
+    pub board: tetrisai_core::Board,
+    pub back_to_back: bool,
+    pub consecutive_clears: u32,
+    pub incoming: u32,
+    pub gauge: u32,
+}
+
 pub struct Player {
     pub state: PlayerState,
     pub hold: Option<Piece>,
@@ -234,6 +244,17 @@ impl Player {
         let end = start.div_ceil(7).max(1) * 7;
         let end = if start.is_multiple_of(7) { start + 7 } else { end };
         (start..end).map(|i| sequence.get(i)).collect()
+    }
+
+    /// 相手から見える今の様子。
+    pub fn seen(&self) -> Seen {
+        Seen {
+            board: self.state.board,
+            back_to_back: self.state.back_to_back,
+            consecutive_clears: self.state.consecutive_clears,
+            incoming: self.incoming_lines(),
+            gauge: self.gauge,
+        }
     }
 
     /// 予告の合計行数。

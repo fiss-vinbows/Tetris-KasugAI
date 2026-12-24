@@ -102,10 +102,10 @@ impl TbpBot {
             "incoming": incoming,
             "gauge": view.gauge,
             "opponent": {
-                "board": board_rows(&o.state.board),
-                "incoming": o.incoming_lines(),
+                "board": board_rows(&o.board),
+                "incoming": o.incoming,
                 "gauge": o.gauge,
-                "back_to_back": o.state.back_to_back,
+                "back_to_back": o.back_to_back,
             },
         }))
     }

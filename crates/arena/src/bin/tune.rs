@@ -331,6 +331,8 @@ fn main() {
         block_margin: num("--block-margin", 0.0) as u32,
         timed: args.iter().any(|a| a == "--timed"),
         time_pct: [100, num("--vs-time-pct", 100.0) as u32],
+        // 実機の全自動と同じ時点の、相手の攻撃と盤面を見せる(2026-12-24)
+        info: [tetrisai_arena::game::InfoAt::LastLock; 2],
         midhold: [0, 0],
     };
 

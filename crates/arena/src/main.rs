@@ -10,6 +10,10 @@
 //!   --late-next-ms <ミリ秒>  新しく見えたミノを、思考時間の後に伝えて、この時間だけ待ってから手を聞く(実機の全自動と同じ順番。
 //!                       実機の中央値は 5。既定 0 = 手と一緒に伝える)。--a-weights / --b-weights の側は、新しく見えた
 //!                       ミノを知らないまま手を決める(数ミリ秒では読みに入らないため)
+//!   --info <lock|spawn|decided>  --timed の時、相手の攻撃と盤面をいつの時点のもので bot に見せるか(2026-12-24)。
+//!                       lock(既定)= 自分の直前の手を固定した時までに相手が固定した手だけ(実機の全自動と同じ)、
+//!                       spawn = 自分のミノが出た時まで、decided = 相手が決めた手を固定する前から見せる(前のシミュレーター)。
+//!                       --a-info / --b-info で片側だけ変えられる
 //!   --max-pieces <数>   1人あたりの手数の上限。超えたら引き分け(既定 500)
 //!   --seed <数>         最初の対局のミノ列の種(対局ごとに1ずつ増やす。既定 1)
 //!   --a <exe> / --b <exe>              対戦させる bot(既定: A=このAI、B=Cold Clear 2)
@@ -45,7 +49,7 @@ use serde_json::json;
 use tetrisai_arena::agent::{Agent, EngineAgent};
 use tetrisai_arena::az_agent::AzAgent;
 use tetrisai_arena::battle::{Loss, Stats};
-use tetrisai_arena::game::{play_game, GameConfig, GameResult};
+use tetrisai_arena::game::{play_game, GameConfig, GameResult, InfoAt};
 use tetrisai_arena::tbp::TbpBot;
 use tetrisai_core::Rules;
 use tetrisai_engine::{OpeningMode, OpeningTracker, Weights};
@@ -195,6 +199,9 @@ fn main() {
         block_margin: num("--block-margin", 0) as u32,
         timed: args.iter().any(|a| a == "--timed"),
         time_pct: [num("--a-time-pct", 100) as u32, num("--b-time-pct", 100) as u32],
+        info: ["--a-info", "--b-info"].map(|side| {
+            get(side).or_else(|| get("--info")).map_or(InfoAt::LastLock, |s| InfoAt::parse(&s).expect("--info は decided / spawn / lock"))
+        }),
         midhold: [num("--a-midhold", 0) as u8, num("--b-midhold", 0) as u8],
     });
     let mut record = get("--record").map(|path| File::create(path).expect("記録ファイルを作れない"));

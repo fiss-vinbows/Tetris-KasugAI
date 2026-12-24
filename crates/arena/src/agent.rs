@@ -5,7 +5,7 @@ use std::io;
 use tetrisai_core::{Piece, Placement, PlayerState, Rules};
 use tetrisai_engine::{search, IncomingGarbage, OpeningTracker, Opponent, Root, SearchOptions, StrategyTracker, Weights};
 
-use crate::battle::{Incoming, Player};
+use crate::battle::{Incoming, Player, Seen};
 
 /// 作戦ごとの手数(エージェントの名前ごと。[通常, C4Wで対抗, 早撃ち, 迎え撃ち])。arena の最後に書く(2026-11-14。
 /// 迎え撃ちが本当に使われたかを確かめるため)
@@ -36,7 +36,7 @@ pub struct BattleView<'a> {
     /// 自分の攻撃ゲージ
     pub gauge: u32,
     /// 相手
-    pub opponent: &'a Player,
+    pub opponent: Seen,
 }
 use crate::tbp::TbpBot;
 
@@ -226,16 +226,16 @@ impl Agent for EngineAgent {
             root.gauge = view.gauge;
             let o = view.opponent;
             root.opponent = Some(Opponent {
-                board: o.state.board,
-                incoming: o.incoming_lines(),
+                board: o.board,
+                incoming: o.incoming,
                 gauge: o.gauge,
-                back_to_back: o.state.back_to_back,
+                back_to_back: o.back_to_back,
             });
-            root.strategy = self.strategy.observe(&root.state.board, Some(&o.state.board)).forced(self.weights.c4w_response);
+            root.strategy = self.strategy.observe(&root.state.board, Some(&o.board)).forced(self.weights.c4w_response);
             // 【2026-11-14】相手の REN がこちらより rival_ren_gap 以上多ければ迎え撃つ(bot と同じ。シミュレーターは相手の REN を正確に知っている)
-            root.strategy = root.strategy.with_ren_gap(root.state.consecutive_clears, o.state.consecutive_clears, self.weights.rival_ren_gap);
+            root.strategy = root.strategy.with_ren_gap(root.state.consecutive_clears, o.consecutive_clears, self.weights.rival_ren_gap);
             if let Some(tracker) = self.opening.as_mut() {
-                tracker.note_opponent(&o.state.board);
+                tracker.note_opponent(&o.board);
                 tracker.note_parity(root);
                 root.no_c4w = tracker.avoids_c4w_now();
                 root.c4w_open = tracker.c4w_open_now();
@@ -259,7 +259,7 @@ impl Agent for EngineAgent {
             root.strategy = root.strategy.with_counter(self.weights.counter.is_some());
             note_strategy(&self.label, root.strategy);
             if let Some(tracker) = self.opening.as_mut() {
-                if tracker.pivot_if_opponent_c4w(&o.state.board, self.weights.pivot_opening_rows) {
+                if tracker.pivot_if_opponent_c4w(&o.board, self.weights.pivot_opening_rows) {
                     root.opening = tetrisai_engine::Opening::None;
                 }
             }

@@ -5,6 +5,7 @@
 //! bot には、おじゃまがせり上がった後だけ `start` で局面を渡し直し、それ以外は `play`/`new_piece` で
 //! 探索を引き継がせる(Cold Clear 2 は探索木を引き継ぐほど強くなるため、毎手 start すると不利になる)。
 
+use std::collections::VecDeque;
 use std::io;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -12,7 +13,7 @@ use std::time::{Duration, Instant};
 use tetrisai_core::{Piece, Placement, Rules};
 
 use crate::agent::{Agent, BattleView};
-use crate::battle::{Loss, PieceSequence, Player, Stats};
+use crate::battle::{Loss, PieceSequence, Player, Seen, Stats};
 
 #[derive(Clone, Debug)]
 pub struct GameConfig {
@@ -33,10 +34,58 @@ pub struct GameConfig {
     pub timed: bool,
     /// timed のとき、手の時間を何%にするか(A, B)。人の相手の遅さを再現する(2026-11-09)
     pub time_pct: [u32; 2],
+    /// 相手の攻撃と盤面を、いつの時点のもので見せるか(A, B)。timed の時だけ効く(2026-12-24)
+    pub info: [InfoAt; 2],
     /// 途中の HOLD の見積もり(A, B。2026-12-05・ユーザー「Tスピンのソフトドロップ中に状況が変わったら HOLD で切り替える」)。
     /// 0: 使わない(手を決めた時に置く)。1: ソフトドロップの手は、固定の少し前(`MIDHOLD_REACT_MS`)まで置くのを待つだけ
     /// (2 と比べるための基準)。2: 待つ間に予告が増えたら、HOLD して別のミノを置くかを考え直す。timed の時だけ効く
     pub midhold: [u8; 2],
+}
+
+/// 相手の攻撃と盤面を、いつの時点のもので bot に見せるか(2026-12-24)。
+///
+/// 前のシミュレーターは、相手が手を決めた時に、まだ固定していない手の攻撃と盤面をもう見せていた(ソフトドロップの手では約0.5秒早い)。
+/// 実機の全自動が知るのは相手が固定した後で、しかも bot に伝えるのは自分の手を固定した時(消した手の後は、演出の約0.7秒だけ古い)。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InfoAt {
+    /// 相手が決めた手を、固定する前から見せる(2026-12-24 より前のシミュレーター)
+    #[default]
+    Decided,
+    /// 自分のミノが出た時(手を決める時)までに、相手が固定した手だけ
+    Spawn,
+    /// 自分の直前の手を固定した時までに、相手が固定した手だけ(全自動の今の作り)
+    LastLock,
+}
+
+impl InfoAt {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "decided" => Some(Self::Decided),
+            "spawn" => Some(Self::Spawn),
+            "lock" => Some(Self::LastLock),
+            _ => None,
+        }
+    }
+}
+
+/// ある手を固定した時の、相手から見える様子
+struct Shown {
+    /// 固定の時刻(ms)
+    at: u32,
+    seen: Seen,
+    /// その後に、その側へ送られた攻撃(固定の時刻・行数)
+    sent: Vec<(u32, u32)>,
+}
+
+/// 覚えておく手の数。消去の演出の間に相手が置けるのは3手ほど
+const SHOWN_KEEP: usize = 8;
+
+/// 時刻 `now` までに固定した手だけを見せる。
+fn seen_at(shown: &VecDeque<Shown>, now: u32) -> Option<Seen> {
+    let s = shown.iter().rev().find(|s| s.at <= now).or(shown.front())?;
+    let mut seen = s.seen;
+    seen.incoming += s.sent.iter().filter(|(at, _)| *at <= now).map(|(_, lines)| lines).sum::<u32>();
+    Some(seen)
 }
 
 /// 途中の HOLD: 予告の変化に気づいて HOLD を押すまでの時間(メモリの読み取りとキー1回)。固定のこれだけ前までに増えた予告で考え直す
@@ -116,6 +165,9 @@ pub fn play_game_observed(
     // 対局の開始からの時間(ms)。timed でなければ両者とも毎回置く
     let mut clock = [0u32; 2];
     let mut pending: [Option<Pending>; 2] = [None, None];
+    // 相手から見える様子の移り変わり(固定の時刻の順)と、自分の直前の手の固定の時刻(`GameConfig::info`)
+    let mut shown: [VecDeque<Shown>; 2] = [0, 1].map(|i: usize| VecDeque::from([Shown { at: 0, seen: players[i].seen(), sent: Vec::new() }]));
+    let mut locked = [0u32; 2];
     // 調べもの用の1手ずつの出力で、それまでに数えたせり上がりの行数
     let mut traced_received = [0u32; 2];
 
@@ -142,6 +194,7 @@ pub fn play_game_observed(
             for i in 0..2 {
                 if active[i] && players[i].settle_clear(rules).unwrap_or(false) {
                     needs_start[i] = true;
+                    shown[i].push_back(Shown { at: clock[i], seen: players[i].seen(), sent: Vec::new() });
                 }
             }
             if players.iter().any(|p| p.loss.is_some()) {
@@ -157,10 +210,20 @@ pub fn play_game_observed(
                 // 飛んでいる攻撃があと何手で届くかを、今の時刻から見積もって bot に伝える(2026-12-16)
                 players[i].set_clock(clock[i], config.time_pct[i]);
             }
+            // 相手の攻撃と盤面を見せる時点。せり上がった後は局面を渡し直すので、その時の様子が伝わる
+            let now = match config.info[i] {
+                _ if !config.timed => u32::MAX,
+                InfoAt::Decided => u32::MAX,
+                InfoAt::Spawn => clock[i],
+                InfoAt::LastLock if needs_start[i] => clock[i],
+                InfoAt::LastLock => locked[i],
+            };
+            let flight = rules.garbage.delay_ms;
+            let incoming: Vec<_> = players[i].incoming.iter().filter(|g| g.arrive_ms.is_none_or(|at| at <= now.saturating_add(flight))).copied().collect();
+            let opponent = if now == u32::MAX { players[1 - i].seen() } else { seen_at(&shown[1 - i], now).unwrap_or_else(|| players[1 - i].seen()) };
+            let view = BattleView { incoming: &incoming, gauge: players[i].gauge, opponent };
             if pending[i].is_some() {
                 // 落としている途中: 局面はそのまま、予告と相手の様子だけを伝え直す
-                let incoming: Vec<_> = players[i].incoming.iter().copied().collect();
-                let view = BattleView { incoming: &incoming, gauge: players[i].gauge, opponent: &players[1 - i] };
                 bots[i].update_battle(&view)?;
                 continue;
             }
@@ -177,8 +240,6 @@ pub fn play_game_observed(
                 }
             }
             last[i] = None;
-            let incoming: Vec<_> = players[i].incoming.iter().copied().collect();
-            let view = BattleView { incoming: &incoming, gauge: players[i].gauge, opponent: &players[1 - i] };
             bots[i].update_battle(&view)?;
         }
         if bots.iter().any(|b| b.thinks_in_background()) {
@@ -309,6 +370,13 @@ pub fn play_game_observed(
                 // 途中で HOLD したら、その時から新しいミノを出して置き直す。そうでなければ手を決めた時から数える
                 clock[i] = started_at + ms * config.time_pct[i] / 100;
                 needs_start[i] = outcome.garbage_rose || outcome.blocked;
+                locked[i] = sent_at[i];
+                if config.timed {
+                    shown[i].push_back(Shown { at: sent_at[i], seen: players[i].seen(), sent: Vec::new() });
+                    while shown[i].len() > SHOWN_KEEP {
+                        shown[i].pop_front();
+                    }
+                }
                 let q = &players[i].queue;
                 let new_pieces = q.iter().skip(q.len() - outcome.revealed).copied().collect();
                 last[i] = Some((placement, new_pieces));
@@ -317,6 +385,11 @@ pub fn play_game_observed(
         for i in 0..2 {
             if config.timed {
                 players[1 - i].receive_at(sends[i], rules, sent_at[i]);
+                if sends[i] > 0 {
+                    for s in shown[1 - i].iter_mut() {
+                        s.sent.push((sent_at[i], sends[i]));
+                    }
+                }
             } else {
                 players[1 - i].receive(sends[i], rules);
             }
@@ -359,6 +432,20 @@ pub fn play_game_observed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 相手の様子はその時刻までに固定した手だけを見せる() {
+        let player = |rows: usize| Seen { board: tetrisai_core::Board::from_rows(&vec!["#........."; rows]), back_to_back: false, consecutive_clears: 0, incoming: 0, gauge: 0 };
+        let mut shown: VecDeque<Shown> = [(0, 1), (500, 2), (1200, 3)].map(|(at, rows)| Shown { at, seen: player(rows), sent: Vec::new() }).into();
+        // 500ms の手の後、800ms と 1100ms に、その側へ攻撃が送られた
+        shown[1].sent = vec![(800, 4), (1100, 2)];
+        let at = |now| seen_at(&shown, now).map(|s| (s.board.max_height(), s.incoming)).unwrap();
+        assert_eq!((at(0), at(499), at(500)), ((1, 0), (1, 0), (2, 0)), "まだ固定していない手は見せない");
+        assert_eq!((at(799), at(800), at(1150)), ((2, 0), (2, 4), (2, 6)), "送られた攻撃も、固定した時から見せる");
+        assert_eq!(at(1200), (3, 0));
+        assert_eq!(["decided", "spawn", "lock", "?"].map(InfoAt::parse), [Some(InfoAt::Decided), Some(InfoAt::Spawn), Some(InfoAt::LastLock), None]);
+    }
+
     use std::cell::RefCell;
     use std::rc::Rc;
     use tetrisai_core::{generate, PlayerState};
@@ -418,6 +505,7 @@ mod tests {
             block_margin: 0,
             timed: true,
             time_pct: [100, 100],
+            info: [InfoAt::Decided; 2],
             midhold: [0, 0],
         };
         let (mut flying, mut rises) = (0, 0);
