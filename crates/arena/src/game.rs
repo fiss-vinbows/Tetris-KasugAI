@@ -371,7 +371,7 @@ pub fn play_game_observed(
                 if traced(seed) {
                     let p = &players[i];
                     eprintln!(
-                        "#{seed} {} 手{:>3} 時刻{:>6} 高さ{:>2}→{:>2} 予告{:>2}→{:>2} せり上がり+{:<2} REN{:>2} ゲージ{:>2} 送る{:>2} 中あけ{:>2} 攻撃計{:>3} パフェ{} 出現{} 消{} 固定まで{} 計{} ミノ{:?} 種{:?} おじゃま行{} 盤面{}",
+                        "#{seed} {} 手{:>3} 時刻{:>6} 高さ{:>2}→{:>2} 予告{:>2}→{:>2} せり上がり+{:<2} REN{:>2} ゲージ{:>2} 送る{:>2} 中あけ{:>2} 攻撃計{:>3} パフェ{} 出現{} 消{} 固定まで{} 計{} ミノ{:?} 種{:?} おじゃま行{} 列{}{} 届く{} 盤面{}",
                         ["A", "B"][i],
                         p.stats.pieces,
                         clock[i],
@@ -393,6 +393,14 @@ pub fn play_game_observed(
                         placement.location.piece,
                         placement.spin,
                         tetrisai_engine::shape::garbage_rows(&p.state.board),
+                        p.hold.map_or('-', |x| x.to_char()),
+                        p.queue.iter().map(|x| x.to_char()).collect::<String>(),
+                        // 予告の行数と、次の手を決める時から見て何ミリ秒後に届くか
+                        p.incoming
+                            .iter()
+                            .map(|g| format!("{}:{}", g.lines, g.arrive_ms.map_or(0, |a| a as i64 - (clock[i] + outcome.move_ms) as i64)))
+                            .collect::<Vec<_>>()
+                            .join(","),
                         board_text(&p.state.board),
                     );
                     traced_received[i] = p.stats.received;

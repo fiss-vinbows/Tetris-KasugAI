@@ -120,29 +120,43 @@ pub fn t_notches(board: &Board) -> (bool, u32) {
     (!first.2, n)
 }
 
+/// おじゃまのほかで、空きが1マスだけの行数。
+pub fn ready_rows(board: &Board) -> u32 {
+    let one = empty_counts(board).0;
+    (one >> one.trailing_ones()).count_ones()
+}
+
 /// あと少しで TSD になる溝の数。下の行の空きが1マス(x)だけで、その上の行の x−1〜x+1 が空き、上の行のほかの空きが2マスまでの形。
 /// `t_notches` の形(ほかの空きが無い)も数える。穴の列と余分な空きの列の上が開いていて、両肩の上が両方ふさがってはいないことを
 /// 条件にする。屋根はまだ無くてもよい。
 pub fn near_notches(board: &Board) -> u32 {
-    let open = |x: i8, y: u32| board.cols[x as usize] >> y == 0;
-    (1..board.max_height())
-        .filter(|&y| {
-            let empty = !row(board, y) & ROW_FULL;
-            let below = !row(board, y - 1) & ROW_FULL;
-            if below.count_ones() != 1 || !(3..=5).contains(&empty.count_ones()) {
-                return false;
-            }
-            let x = below.trailing_zeros() as i8;
-            if x < 1 || x > WIDTH as i8 - 2 {
-                return false;
-            }
-            let t = 0b111u16 << (x - 1);
-            empty & t == t
-                && open(x, y)
-                && (0..WIDTH as i8).all(|i| (empty & !t) & (1 << i) == 0 || open(i, y))
-                && !(board.occupied((x - 1, y as i8 + 1)) && board.occupied((x + 1, y as i8 + 1)))
-        })
-        .count() as u32
+    let c = &board.cols;
+    // 行ごとの空きの数を、4桁の2進数のビット列で一度に数える
+    let (mut s1, mut s2, mut s4, mut s8) = (0u64, 0u64, 0u64, 0u64);
+    for &v in c {
+        let (e, a, b) = (!v, s1 & !v, s2 & s1 & !v);
+        s8 |= s4 & b;
+        s1 ^= e;
+        s2 ^= a;
+        s4 ^= b;
+    }
+    let one = s1 & !(s2 | s4 | s8);
+    let few = !s8 & ((s1 & s2 & !s4) | (s4 & !s2)); // 空きが3〜5マスの行
+    let rows = few & (one << 1);
+    if rows == 0 {
+        return 0;
+    }
+    let below = |x: usize| (1u64 << (64 - c[x].leading_zeros())) - 1; // その列の一番上のマス以下
+    let mut n = 0;
+    for x in 1..WIDTH - 1 {
+        let m = rows & (!c[x] << 1) & !(c[x - 1] | c[x] | c[x + 1]) & !below(x) & !((c[x - 1] & c[x + 1]) >> 1);
+        if m != 0 {
+            // T の3マスのほかの空きは、上が開いていること
+            let covered = (0..WIDTH).filter(|i| i.abs_diff(x) > 1).fold(0u64, |a, i| a | (!c[i] & below(i)));
+            n += (m & !covered).count_ones();
+        }
+    }
+    n
 }
 
 /// TST の溝(縦向きの T を入れると3行消える形)の、T の置き場所の一覧。
@@ -1474,5 +1488,65 @@ mod tests {
         let covered = Board::from_rows(&["####.#####", "#####.####", "#####.####"]);
         assert_eq!(garbage_rows_walled(&Board::from_rows(&["....#.....", "####.#####", "#####.####"])), 2);
         assert_eq!(garbage_rows_walled(&covered), 0, "最上段の上は空き。3行とも中央の穴")
+    }
+
+    /// 決まった乱数で作った、おじゃま・穴・くぼみの混ざった盤面
+    fn mixed_boards() -> Vec<Board> {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        (0..20_000)
+            .map(|_| {
+                let mut b = Board::new();
+                let (garbage, own) = (next(9) as u32, next(9) as u32);
+                let mut hole = next(10) as usize;
+                for y in 0..garbage {
+                    if next(3) == 0 {
+                        hole = next(10) as usize;
+                    }
+                    (0..WIDTH).filter(|&x| x != hole).for_each(|x| b.cols[x] |= 1 << y);
+                }
+                for y in garbage..garbage + own {
+                    let (gap, wide) = (next(10) as usize, next(5) as usize);
+                    let extra = next(24) as usize;
+                    (0..WIDTH).filter(|&x| !(gap..=gap + wide).contains(&x) && x != extra).for_each(|x| b.cols[x] |= 1 << y);
+                }
+                b
+            })
+            .collect()
+    }
+
+    #[test]
+    fn まとめて数える版と1行ずつ見る版が同じ答えになる() {
+        let (mut near, mut ready) = (0, 0);
+        for b in mixed_boards() {
+            let empty = |y: u32| !row(&b, y) & ROW_FULL;
+            let open = |x: i8, y: u32| b.cols[x as usize] >> y == 0;
+            let notches = (1..b.max_height())
+                .filter(|&y| {
+                    let (empty, below) = (empty(y), empty(y - 1));
+                    let x = below.trailing_zeros() as i8;
+                    if below.count_ones() != 1 || !(3..=5).contains(&empty.count_ones()) || x < 1 || x > WIDTH as i8 - 2 {
+                        return false;
+                    }
+                    let t = 0b111u16 << (x - 1);
+                    empty & t == t
+                        && open(x, y)
+                        && (0..WIDTH as i8).all(|i| (empty & !t) & (1 << i) == 0 || open(i, y))
+                        && !(b.occupied((x - 1, y as i8 + 1)) && b.occupied((x + 1, y as i8 + 1)))
+                })
+                .count() as u32;
+            assert_eq!(near_notches(&b), notches, "{b:?}");
+            let rows = garbage_rows(&b);
+            let one = (rows..b.max_height()).filter(|&y| empty(y).count_ones() == 1).count() as u32;
+            assert_eq!(ready_rows(&b), one, "{b:?}");
+            near += (notches > 0) as u32;
+            ready += (one > 0) as u32;
+        }
+        assert!(near > 300 && ready > 3000, "どの形も十分に出ている: {near} {ready}");
     }
 }

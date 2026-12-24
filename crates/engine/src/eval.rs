@@ -613,6 +613,17 @@ pub struct Weights {
     /// 中あけが4行に達した時に相手が偶数だと、12秒以内に相手のパフェを受けたのは 209回中33回(16%)、奇数では 268回中1回(0.4%)
     #[serde(default)]
     pub c4w_odd_only: bool,
+    /// あと少しで TSD になる溝(`shape::near_notches`)1つごとの点。`t_notch` と違い、T の行に余分な空きが2マスまで残っていても数える。
+    /// 【2026-12-25】ここから `ready_rows` までは、実時間の対局の記録で「その後の攻撃」を盤面の項目に分けて(平均報酬の LSTD)、
+    /// 効きがあるのに評価に無かった形。0 なら使わない
+    pub t_near: f32,
+    /// テトリスの井戸が4段以上そろった盤面の点(I が来れば4段消せる)
+    pub well_ready: f32,
+    /// 縦に見て「埋まり↔空き」が切り替わる回数ごとの点(負の値)。穴の数(`holes`)と違い、続いた穴は1つに数える。
+    /// 【2026-12-25】24案×32局の実験計画で、自分が16段以上でいる時間を一番減らした項目(時間の割合 −1.5±0.2点)
+    pub col_transitions: f32,
+    /// おじゃまのほかで、空きが1マスだけの行数(`shape::ready_rows`)ごとの点
+    pub ready_rows: f32,
     /// REN の始まり(1回目の消去)が、Tスピンでない1〜3列消しだった手の点(0 なら使わない)。`low_clear` と違い、予告や高さによらない。
     /// 続く REN の消去には付けない。
     /// 【2026-12-23・ユーザー「単発の多用と TSD ドネイトをただの2段消しにする悪癖が多い」】実機2局で、REN の始まりのただの1〜2段消しは
@@ -903,6 +914,10 @@ impl Default for Weights {
             c4w_mid_height: 0,
             c4w_mid_opponent: 0,
             c4w_odd_only: false,
+            t_near: 0.0,
+            well_ready: 0.0,
+            col_transitions: 0.0,
+            ready_rows: 0.0,
             waste_clear: 0.0,
             bumpiness: 0.0,
             bumpiness_sq: 0.0,
@@ -1173,6 +1188,24 @@ pub fn evaluate(w: &Weights, rules: &Rules, board: &Board, back_to_back: bool, c
     }
     e += tidy * w.row_transitions * transitions as f32;
 
+    e + potential_value(w, board, depth)
+}
+
+/// その後の攻撃につながる形の点(`Weights::t_near` から `Weights::ready_rows` まで)。`depth` はテトリスの井戸の深さ。
+fn potential_value(w: &Weights, board: &Board, depth: u32) -> f32 {
+    let mut e = 0.0;
+    if w.t_near != 0.0 {
+        e += w.t_near * shape::near_notches(board) as f32;
+    }
+    if w.well_ready != 0.0 && depth >= 4 {
+        e += w.well_ready;
+    }
+    if w.col_transitions != 0.0 {
+        e += w.col_transitions * board.cols.iter().map(|&c| (c ^ (c << 1 | 1)).count_ones()).sum::<u32>() as f32;
+    }
+    if w.ready_rows != 0.0 {
+        e += w.ready_rows * shape::ready_rows(board) as f32;
+    }
     e
 }
 
@@ -2056,6 +2089,26 @@ mod tests {
         assert_eq!(t_near_fill_value(&w, 1, &Board::default(), Piece::T, &two, 3), -12.0, "T を2列消しに使った(予告があっても)");
         assert_eq!(t_near_fill_value(&w, 1, &Board::default(), Piece::L, &two, 3), 0.0, "相殺のための消去");
         assert_eq!(t_near_fill_value(&Weights::default(), 1, &s, Piece::S, &none, 0), 0.0, "既定では効かない");
+    }
+
+    #[test]
+    fn その後の攻撃につながる形に点を付ける() {
+        let added = |w: &Weights, rows: &[&str]| {
+            let at = |w: &Weights| evaluate(w, &rules(), &Board::from_rows(rows), false, &EvalContext::default());
+            at(w) - at(&Weights::default())
+        };
+        let near = Weights { t_near: 2.0, ..Weights::default() };
+        assert!((added(&near, &["...####.##", "....######", "##.#######", "####.#####"]) - 2.0).abs() < 1e-3, "左端の1マスを埋めれば TSD になる溝");
+        assert!(added(&near, &["##########", "....######", "##.#######", "####.#####"]).abs() < 1e-3, "上がふさがった溝");
+        let well = Weights { well_ready: 3.0, ..Weights::default() };
+        assert!((added(&well, &["#########."; 4]) - 3.0).abs() < 1e-3, "I が来ればテトリス");
+        assert!(added(&well, &["#########."; 3]).abs() < 1e-3, "3段ではまだ付かない");
+        let ready = Weights { ready_rows: -1.0, ..Weights::default() };
+        assert!((added(&ready, &["###.######", "########..", "#########."]) + 1.0).abs() < 1e-3, "一番下から続く、空き1つの行はおじゃまとみなす");
+        // 列ごとに床から上へ見て、埋まり↔空きの変わり目を数える: 穴のある列は3回、ほかの列は1回ずつ
+        let column = Weights { col_transitions: -1.0, ..Weights::default() };
+        assert!((added(&column, &["##########", "#.########", "##########"]) + 12.0).abs() < 1e-3);
+        assert!((added(&column, &["##########", "#.########", "#.########", "##########"]) + 12.0).abs() < 1e-3, "続いた穴は1つに数える");
     }
 
     #[test]
