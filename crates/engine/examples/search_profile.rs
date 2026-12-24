@@ -74,6 +74,7 @@ fn main() {
     let table = Weights { next_table: 32, ..one.clone() };
     let both = Weights { next_table: 32, ..deep.clone() };
     let o = SearchOptions { width, max_depth: 6, speculate: false };
+    run("重みのファイルのまま", o, &weights);
     run("見えているミノだけ", o, &plain);
     run("予測1手", o, &one);
     run("予測2手(8局面)", o, &deep);

@@ -655,6 +655,11 @@ pub struct Weights {
     /// 読み終えた時に HOLD に残っているミノの点(I・O・T・L・J・S・Z の順。2026-12-24)
     #[serde(default)]
     pub hold_value: [f32; 7],
+    /// この重みで考える間の、探索の幅の上限(0 なら無し)。
+    /// 【2026-12-24】C4W を組む間は、幅を広げると弱くなった(種3の開幕で、幅32に比べて幅128は約 −6点。中盤は逆に、
+    /// 幅32 → 64 で約 +10点)。`c4w_open` の区画に書いて使う
+    #[serde(default)]
+    pub width_cap: u32,
 }
 
 /// 盤面の評価に渡す、局面ごとの値。
@@ -907,6 +912,7 @@ impl Default for Weights {
             speculate_deep: 0,
             speculate_keep: 0,
             speculate_share: 0,
+            width_cap: 0,
             hold_value: [0.0; 7],
         }
     }

@@ -220,8 +220,10 @@ pub fn set_search_threads(n: usize) {
 /// 画面に見えるミノの数(操作ミノ + NEXT 5個)。これより少ない時は、最後の NEXT がまだ届いていない
 const VISIBLE_PIECES: usize = 6;
 
-/// `Weights::speculate_deep` の2手目を読む、探索の幅の下限。読む局面の数もこの幅の時の数で、幅に比例して増やす
+/// `Weights::speculate_deep` に書いた局面の数は、この幅で読む時の数(幅に比例して増やす)
 const DEEP_MIN_WIDTH: usize = 64;
+/// `Weights::speculate_deep` の2手目を読み始める幅。幅32でも読むと、読まない時より約 +10点(2026-12-24)
+const DEEP_FROM_WIDTH: usize = 32;
 
 /// 置いたミノが全部この高さ以上なら負け(可視20行より上で固定した)。
 const LOCK_OUT_Y: i8 = 20;
@@ -394,8 +396,7 @@ pub fn search(
     // 設定だけを見ていたので、最上位にだけ書くと、迎え撃ち中と C4W を組む間は黙って切れていた
     let options = &SearchOptions { speculate: options.speculate || weights.speculate, ..*options };
     // 次の設定も、最上位に書いた値を全部の区画で使う
-    // 2手先まで予測する局面の数は、幅に合わせて増やす(幅だけを広げても強くならないので、増えた時間を深さに使う)
-    let deep = weights.speculate_deep as usize * options.width / DEEP_MIN_WIDTH;
+    let deep = weights.speculate_deep as usize;
     let deep_keep = weights.speculate_keep.max(1) as usize;
     let next_table = weights.next_table as usize;
     let deep_share = if weights.speculate_share == 0 { u32::MAX } else { weights.speculate_share };
@@ -419,6 +420,11 @@ pub fn search(
             },
         },
     };
+    // この重みの間の幅の上限(`Weights::width_cap`)。2手先まで予測する局面の数は、幅に合わせて増やす
+    // (幅だけを広げても強くならないので、増えた時間を深さに使う)
+    let width = if weights.width_cap > 0 { options.width.min(weights.width_cap as usize) } else { options.width };
+    let options = &SearchOptions { width, ..*options };
+    let deep = deep * width / DEEP_MIN_WIDTH;
     // 【2026-11-09】開幕パフェの間は、pco.rs が選んだ位置に置く(入らなければふつうに考える)
     if let Opening::Pco(loc) = &root.opening {
         if let Some(mv) = crate::pco::to_move(&root.state.board, &crate::pco::Action { loc: *loc }, rules) {
@@ -1013,7 +1019,7 @@ pub fn search(
                 nodes += if parallel { chunk.par_iter_mut().map(rescore).sum::<u64>() } else { chunk.iter_mut().map(rescore).sum() };
             }
             // 幅を広げながら何度も読む時は、狭いうちは2手目を読まない(同じ計算を繰り返さない)
-            if deep > 0 && options.width >= DEEP_MIN_WIDTH {
+            if deep > 0 && options.width >= DEEP_FROM_WIDTH {
                 // 2手目まで付け直した局面だけで決める(読む手数の違う点は比べられないので、残りは候補から外す)
                 leaves.sort_by(|a, b| b.score.total_cmp(&a.score));
                 let mut used = vec![0u32; firsts];
@@ -1524,6 +1530,20 @@ mod tests {
     }
 
     #[test]
+    fn 重みに幅の上限があればその幅で読む() {
+        let rules = Rules::ppt2();
+        let root = Root { state: PlayerState::new(Board::from_rows(&["##..######", "###.######"])), queue: vec![Piece::T, Piece::I, Piece::O, Piece::S, Piece::L, Piece::J], ..Default::default() };
+        let run = |cap: u32, width: usize| {
+            let weights = Weights { speculate: true, speculate_deep: 8, speculate_keep: 2, width_cap: cap, ..Weights::default() };
+            let r = search(&root, &SearchOptions { width, max_depth: 6, speculate: true }, &weights, &rules, &mut || false).unwrap();
+            (r.nodes, r.candidates.iter().map(|c| (c.mv.placement, c.score.to_bits())).collect::<Vec<_>>())
+        };
+        assert_eq!(run(32, 128), run(0, 32), "広い幅を渡しても上限の幅で読む");
+        assert_eq!(run(32, 16), run(0, 16), "上限より狭ければそのまま");
+        assert_ne!(run(0, 128).0, run(0, 32).0);
+    }
+
+    #[test]
     fn 二手先まで予測すると読んだ局面だけから選ぶ() {
         let rules = Rules::ppt2();
         let mut root = Root { queue: vec![Piece::T, Piece::I, Piece::O], hold: Some(Piece::L), bag: vec![Piece::S, Piece::Z, Piece::J], ..Default::default() };
@@ -1542,8 +1562,9 @@ mod tests {
         let spread = run(64, 6, 1);
         assert_eq!(spread.candidates.len(), 6);
         assert!(two.candidates.len() < 6, "分けないと同じ1手目に偏る");
-        // 狭い幅では2手目を読まない
-        assert_eq!(run(32, 6, 0).nodes, run(32, 0, 0).nodes);
+        // 2手目を読む局面の数は幅に比例する。幅16までは読まない
+        assert_eq!(run(32, 6, 0).leaves.iter().filter(|l| l.score.is_finite()).count(), 3);
+        assert_eq!(run(16, 6, 0).nodes, run(16, 0, 0).nodes);
     }
 
     #[test]
