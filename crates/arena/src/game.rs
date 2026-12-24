@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use tetrisai_core::{Piece, Placement, Rules};
 
 use crate::agent::{Agent, BattleView};
-use crate::battle::{Loss, PieceSequence, Player, Seen, Stats};
+use crate::battle::{Loss, Outcome, PieceSequence, Player, Seen, Stats};
 
 #[derive(Clone, Debug)]
 pub struct GameConfig {
@@ -218,8 +218,7 @@ pub fn play_game_observed(
                 InfoAt::LastLock if needs_start[i] => clock[i],
                 InfoAt::LastLock => locked[i],
             };
-            let flight = rules.garbage.delay_ms;
-            let incoming: Vec<_> = players[i].incoming.iter().filter(|g| g.arrive_ms.is_none_or(|at| at <= now.saturating_add(flight))).copied().collect();
+            let incoming: Vec<_> = players[i].incoming.iter().filter(|g| g.sent_ms.is_none_or(|at| at <= now)).copied().collect();
             let opponent = if now == u32::MAX { players[1 - i].seen() } else { seen_at(&shown[1 - i], now).unwrap_or_else(|| players[1 - i].seen()) };
             let view = BattleView { incoming: &incoming, gauge: players[i].gauge, opponent };
             if pending[i].is_some() {
@@ -272,6 +271,7 @@ pub fn play_game_observed(
 
         let mut sends = [0, 0];
         let mut sent_at = [0; 2];
+        let mut placed_by = [Outcome::default(); 2];
         for i in 0..2 {
             if !active[i] {
                 continue;
@@ -358,6 +358,7 @@ pub fn play_game_observed(
                     traced_received[i] = p.stats.received;
                 }
                 sends[i] = outcome.send;
+                placed_by[i] = outcome;
                 sent_at[i] = started_at + outcome.lock_ms * config.time_pct[i] / 100;
                 // 【調べもの用・2026-11-10】環境変数 ARENA_IRS=A|B|AB: 出現待ちの間に最初の回転を押しておく(先行入力)とみなし、
                 // 回転して置く手は1キー(33ms)短くする
@@ -384,7 +385,7 @@ pub fn play_game_observed(
         }
         for i in 0..2 {
             if config.timed {
-                players[1 - i].receive_at(sends[i], rules, sent_at[i]);
+                players[1 - i].receive_at(&placed_by[i], rules, sent_at[i]);
                 if sends[i] > 0 {
                     for s in shown[1 - i].iter_mut() {
                         s.sent.push((sent_at[i], sends[i]));

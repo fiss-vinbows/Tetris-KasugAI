@@ -3,8 +3,8 @@
 //! おじゃまの流れ(ぷよテト2。細かい値は config/rules/ppt2.toml の [garbage]):
 //! 1. ラインを消すと攻撃が生まれる。まず自分への予告を古いものから打ち消す(相殺)
 //! 2. 残った攻撃は攻撃ゲージにためる。REN が途切れた(ラインを消さない手を置いた)時点で相手へ送る
-//! 3. 送られた攻撃は相手の予告に入り、時間ありの対局は固定から `delay_ms`(ms)、時間なしは `delay_pieces` 手待ってから、相手がラインを消さない手を
-//!    置いたときにせり上がる(1手あたり `max_rise_per_piece` 行まで)
+//! 3. 送られた攻撃は相手の予告に入り、時間ありの対局は固定から `delay_ms`(ms。相殺した残りは遅く、パフェは早い)、時間なしは `delay_pieces` 手
+//!    待ってから、相手がラインを消さない手を置いたときにせり上がる(1手あたり `max_rise_per_piece` 行まで)
 //!
 //! 置く手は bot の提案をそのまま信じず、こちらの手の生成で届くか確かめる(届かなければ反則負け)。
 //! Tスピンかどうかもこちらの判定を使う。
@@ -52,6 +52,31 @@ pub struct Incoming {
     pub delay: u32,
     /// 時間ありの対局で、せり上がれるようになる時刻(ms)。無ければ `delay` の手数で数える
     pub arrive_ms: Option<u32>,
+    /// 時間ありの対局で、相手がその手を固定した時刻(ms)
+    pub sent_ms: Option<u32>,
+    /// 相殺した残りで、遅れて届く攻撃か(`GarbageRules::cancel_delay_ms`)
+    pub cut: bool,
+}
+
+impl Incoming {
+    /// 受け手が時刻 `locked`(ms)に固定した手で、この攻撃を相殺する。受け手の攻撃の残りが遅れて届くなら true。
+    ///
+    /// 【2026-12-24・実機231局の両側のログ】自分への予告がある時に消すと、攻撃は約0.4秒後に予告に届いて相殺し、残りが相手へ飛ぶ。
+    /// その0.4秒の間の攻撃は、まだ相手へは飛んでいない。だから、相殺の途中の攻撃だけを消した手の残りは遅れない
+    /// (せり上がりの行数と時刻が合う手は、相殺した残りを必ず遅らせると 91.6%、こうすると 94.5%)
+    fn cancelled_at(&mut self, locked: u32, rules: &Rules) -> bool {
+        let delay = rules.garbage.cancel_delay_ms;
+        let (Some(sent), Some(arrive)) = (self.sent_ms, self.arrive_ms) else { return true };
+        if sent > locked {
+            // 相手がこれから固定する手(手を決めた順に進めるため、先に予告に入っている)。その時には受け手の攻撃が
+            // もう飛んでいるので、遅れるのは相手の残りの方
+            if !self.cut {
+                (self.cut, self.arrive_ms) = (true, Some(arrive + delay));
+            }
+            return false;
+        }
+        !(self.cut && locked < sent + delay)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,6 +185,10 @@ pub struct Outcome {
     pub move_ms: u32,
     /// そのうち固定まで(消去の演出を除く)の時間。攻撃は固定した時に出る
     pub lock_ms: u32,
+    /// `send` が固定から相手に届くまでの時間(ms)。相殺した残りは遅く、パフェは早い(`Rules::flight_ms`)
+    pub flight_ms: u32,
+    /// `send` は、相殺した残りで遅れて届くか
+    pub cut: bool,
 }
 
 /// 届くまでの時間を手数の見込みに直す時の、消さない手1手の時間(ms)。全自動が実機で伝える時の値と同じ(2026-12-16)
@@ -268,14 +297,15 @@ impl Player {
             return;
         }
         let hole = self.hole_rng.gen_range(0..WIDTH);
-        self.incoming.push_back(Incoming { lines, hole, delay: rules.garbage.delay_pieces, arrive_ms: None });
+        self.incoming.push_back(Incoming { lines, hole, delay: rules.garbage.delay_pieces, arrive_ms: None, sent_ms: None, cut: false });
     }
 
-    /// 時間ありの対局で、相手が時刻 `sent_ms` に固定した手の攻撃を予告に加える。
-    pub fn receive_at(&mut self, lines: u32, rules: &Rules, sent_ms: u32) {
-        self.receive(lines, rules);
-        if lines > 0 && rules.garbage.delay_ms > 0 {
-            self.incoming.back_mut().unwrap().arrive_ms = Some(sent_ms + rules.garbage.delay_ms);
+    /// 時間ありの対局で、相手が時刻 `sent_ms` に固定した手 `from` の攻撃を予告に加える。
+    pub fn receive_at(&mut self, from: &Outcome, rules: &Rules, sent_ms: u32) {
+        self.receive(from.send, rules);
+        if from.send > 0 && rules.garbage.delay_ms > 0 {
+            let g = self.incoming.back_mut().unwrap();
+            (g.sent_ms, g.arrive_ms, g.cut) = (Some(sent_ms), Some(sent_ms + from.flight_ms), from.cut);
         }
     }
 
@@ -456,10 +486,12 @@ impl Player {
         let lock_ms = move_ms_without_clear(&mv, rules);
         let clear_ms = clear_animation_ms(result.lines, result.perfect_clear);
         let move_ms = lock_ms + clear_ms;
-        let mut outcome = Outcome { used_hold, revealed, blocked, move_ms, lock_ms, ..Default::default() };
+        let flight_ms = rules.flight_ms(false, false);
+        let mut outcome = Outcome { used_hold, revealed, blocked, move_ms, lock_ms, flight_ms, ..Default::default() };
         // この手の固定までに届いた攻撃は、今せり上がれる。ラインを消した手は、演出が終わるまでに届く分もせり上がる
         // (次に消して相殺する機会は、その後のミノまで来ない。2026-12-23)
         let during_clear = result.lines > 0 && rules.garbage.rise_during_clear;
+        let locked = self.clock.0 + lock_ms * self.clock.1 / 100;
         let until = self.clock.0 + if during_clear { move_ms } else { lock_ms } * self.clock.1 / 100;
         self.clearing_until = during_clear.then_some(until);
         self.mark_arrived(until);
@@ -472,11 +504,13 @@ impl Player {
                     front.lines -= c;
                     attack -= c;
                     self.stats.cancelled += c;
+                    outcome.cut |= front.cancelled_at(locked, rules);
                     if front.lines == 0 {
                         self.incoming.pop_front();
                     }
                 }
             }
+            outcome.flight_ms = rules.flight_ms(result.perfect_clear, outcome.cut);
             self.gauge += attack;
             if !rules.garbage.send_after_ren_ends {
                 outcome.send = std::mem::take(&mut self.gauge);
@@ -605,6 +639,11 @@ mod tests {
     }
 
     /// テスト用: ミノ列を固定した Player(操作ミノ + NEXT を指定)。
+    /// 相手の1手の攻撃(行数と、固定から届くまでの時間)
+    fn sent(send: u32, flight_ms: u32) -> Outcome {
+        Outcome { send, flight_ms, ..Default::default() }
+    }
+
     fn player(board: Board, pieces: &[Piece]) -> (Player, PieceSequence) {
         let mut seq = PieceSequence::new(1);
         seq.pieces = pieces.to_vec();
@@ -744,7 +783,7 @@ mod tests {
         let rules = rules();
         assert_eq!(rules.garbage.delay_ms, 910);
         let (mut p, mut seq) = player(Board::new(), &[Piece::O; 6]);
-        p.receive_at(2, &rules, 1000);
+        p.receive_at(&sent(2, 910), &rules, 1000);
         // 1手 約250ms: 時刻 1000・1250・1500 に決めた手の固定(約250ms 後)はまだ届く前、1800 に決めた手で届く
         for (now, x, delay, rose) in [(1000, 0, 3, false), (1250, 2, 2, false), (1500, 4, 1, false), (1800, 6, 0, true)] {
             p.set_clock(now, 100);
@@ -761,9 +800,9 @@ mod tests {
         let i = at(Piece::I, Rotation::East, 9, 2); // ダブル(攻撃1)。上に2マス残る
         let rules = rules();
         assert!(rules.garbage.rise_during_clear);
-        let run = |rules: &Rules, sent: u32| {
+        let run = |rules: &Rules, at_ms: u32| {
             let (mut p, mut seq) = player(board, &[Piece::I]);
-            p.receive_at(4, rules, sent);
+            p.receive_at(&sent(4, 910), rules, at_ms);
             p.set_clock(1000, 100);
             let r = p.place(&i, rules, &mut seq).unwrap();
             (r.garbage_rose, p.stats.received)
@@ -779,7 +818,7 @@ mod tests {
         let (mut p, mut seq) = player(board, &[Piece::I, Piece::O]);
         p.set_clock(1000, 100);
         p.place(&i, &rules, &mut seq).unwrap();
-        p.receive_at(2, &rules, 900);
+        p.receive_at(&sent(2, 910), &rules, 900);
         assert_eq!(p.settle_clear(&rules), Ok(true));
         assert_eq!(p.stats.received, 2);
         assert_eq!(p.settle_clear(&rules), Ok(false), "1回だけ");
@@ -789,10 +828,58 @@ mod tests {
     fn 飛んでいる途中の攻撃も相殺する() {
         let board = Board::from_rows(&[".#........", "#########.", "#########.", "#########.", "#########."]);
         let (mut p, mut seq) = player(board, &[Piece::I, Piece::O]);
-        p.receive_at(3, &rules(), 1000);
+        p.receive_at(&sent(3, 910), &rules(), 1000);
         p.set_clock(1000, 100);
         let r = p.place(&at(Piece::I, Rotation::East, 9, 2), &rules(), &mut seq).unwrap();
         assert_eq!((p.stats.cancelled, r.send, r.garbage_rose), (3, 1, false));
+    }
+
+    #[test]
+    fn 相殺した残りは遅くパフェは早く届く() {
+        // 2026-12-24: 実機の両側のログで、相殺しなかった攻撃は 0.91秒・相殺した残りは 1.31秒・パフェは 0.42秒で上がれるようになる
+        let tetris = Board::from_rows(&[".#........", "#########.", "#########.", "#########.", "#########."]);
+        let i = at(Piece::I, Rotation::East, 9, 2);
+        let fire = |board: Board, incoming: u32| {
+            let (mut p, mut seq) = player(board, &[Piece::I, Piece::O]);
+            p.receive_at(&sent(incoming, 910), &rules(), 1000);
+            p.set_clock(1000, 100);
+            let r = p.place(&i, &rules(), &mut seq).unwrap();
+            (r.send, r.flight_ms)
+        };
+        assert_eq!(fire(tetris, 0), (4, 910));
+        assert_eq!(fire(tetris, 3), (1, 1310), "まだ飛んでいる攻撃を相殺した残りも遅れる");
+        assert_eq!(fire(Board::from_rows(&["#########."; 4]), 0), (10, 420), "パフェ");
+        assert_eq!(fire(Board::from_rows(&["#########."; 4]), 3), (7, 820), "パフェで相殺した残り");
+
+        // 送った時刻と届く時刻を覚え、届く時刻より後の固定でせり上がる
+        let (mut p, mut seq) = player(Board::new(), &[Piece::O; 3]);
+        p.receive_at(&sent(2, 1310), &rules(), 1000);
+        assert_eq!((p.incoming[0].sent_ms, p.incoming[0].arrive_ms), (Some(1000), Some(2310)));
+        p.set_clock(1800, 100);
+        assert!(!p.place(&at(Piece::O, Rotation::North, 0, 0), &rules(), &mut seq).unwrap().garbage_rose, "0.91秒を過ぎてもまだ");
+        p.set_clock(2200, 100);
+        assert!(p.place(&at(Piece::O, Rotation::North, 2, 0), &rules(), &mut seq).unwrap().garbage_rose);
+    }
+
+    #[test]
+    fn 相殺の途中の攻撃だけを消した時は残りが遅れない() {
+        // 2026-12-24: 相手が 1000 に相殺した残り(1行)は、1400 まで相手の予告を消している途中で、まだこちらへ飛んでいない
+        let tetris = Board::from_rows(&[".#........", "#########.", "#########.", "#########.", "#########."]);
+        let i = at(Piece::I, Rotation::East, 9, 2);
+        let fire = |now: u32, from: Outcome, lines: u32| {
+            let (mut p, mut seq) = player(tetris, &[Piece::I, Piece::O]);
+            p.receive_at(&Outcome { send: lines, ..from }, &rules(), 1000);
+            p.set_clock(now, 100);
+            let r = p.place(&i, &rules(), &mut seq).unwrap();
+            (r.send, r.flight_ms, p.incoming.front().map(|g| (g.lines, g.arrive_ms.unwrap())))
+        };
+        let cut = Outcome { flight_ms: 1310, cut: true, ..Default::default() };
+        // 縦の I を右端へ運ぶ手は、決めてから約0.3秒後に固定する
+        assert_eq!(fire(1000, cut, 1), (3, 910, None), "1300 ごろに固定: 相殺の途中なので、残りはふつうに届く");
+        assert_eq!(fire(1300, cut, 1), (3, 1310, None), "1600 ごろに固定: もう飛んでいるので、残りは遅れる");
+        let plain = Outcome { flight_ms: 910, ..Default::default() };
+        // 相手の方が後に固定する手(1000)を、先に固定した手で相殺する: 遅れるのは相手の残り
+        assert_eq!(fire(500, plain, 5), (0, 910, Some((1, 2310))));
     }
 
     #[test]

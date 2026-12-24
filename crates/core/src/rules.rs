@@ -37,6 +37,9 @@ pub struct AttackTable {
     pub tspin_triple: u32,
     pub back_to_back_bonus: u32,
     pub perfect_clear: u32,
+    /// パフェの攻撃に REN と B2B のボーナスを足さないか(false なら足す)。【2026-12-24・実機の両側のログで確認】
+    #[serde(default)]
+    pub perfect_clear_flat: bool,
     /// 添字が REN 数。表より長い REN は最後の値。
     pub combo: Vec<u32>,
 }
@@ -52,6 +55,12 @@ pub struct GarbageRules {
     /// 時間ありの対局で、攻撃した手の固定から、せり上がれるようになるまでの時間(ms)。0 なら時間ありでも `delay_pieces` を使う
     #[serde(default)]
     pub delay_ms: u32,
+    /// 自分への予告(飛んでいる途中の分も)を相殺した手の、残りの攻撃が、さらに遅れる時間(ms)。【2026-12-24・実機の両側のログで確認】
+    #[serde(default)]
+    pub cancel_delay_ms: u32,
+    /// パフェの攻撃が届くまでの時間(ms)。0 なら `delay_ms` と同じ。【2026-12-24・実機の両側のログで確認】
+    #[serde(default)]
+    pub perfect_clear_delay_ms: u32,
     /// REN 中の攻撃をゲージにため、ラインを消さない手を置いたときにまとめて送るか
     pub send_after_ren_ends: bool,
     /// 攻撃を自分への予告の打ち消し(相殺)に先に使うか
@@ -109,6 +118,13 @@ impl Rules {
             (Spin::Full, 2) => a.tspin_double,
             (Spin::Full, _) => a.tspin_triple,
         }
+    }
+
+    /// 時間ありの対局で、攻撃が固定から届くまでの時間(ms)。`cancelled` は、その手で自分への予告を相殺したか。
+    pub fn flight_ms(&self, perfect_clear: bool, cancelled: bool) -> u32 {
+        let g = &self.garbage;
+        let base = if perfect_clear && g.perfect_clear_delay_ms > 0 { g.perfect_clear_delay_ms } else { g.delay_ms };
+        base + if cancelled { g.cancel_delay_ms } else { 0 }
     }
 
     pub fn combo_attack(&self, ren: u32) -> u32 {
@@ -171,7 +187,8 @@ impl PlayerState {
 
         let base = if perfect_clear { rules.attack.perfect_clear } else { rules.line_attack(lines, placement.spin) };
         let b2b = if back_to_back { rules.attack.back_to_back_bonus } else { 0 };
-        let attack = base + b2b + rules.combo_attack(ren);
+        let bonus = if perfect_clear && rules.attack.perfect_clear_flat { 0 } else { b2b + rules.combo_attack(ren) };
+        let attack = base + bonus;
 
         ClearResult { lines, spin: placement.spin, perfect_clear, back_to_back, back_to_back_broken, ren, attack }
     }
@@ -195,8 +212,22 @@ mod tests {
         assert_eq!(rules.line_attack(3, Spin::Full), 6);
         assert_eq!(rules.combo_attack(0), 0);
         assert_eq!(rules.combo_attack(2), 1);
-        assert_eq!(rules.combo_attack(10), 5, "10REN(11回目)は5段");
+        assert_eq!([8, 9, 10, 11, 12].map(|ren| rules.combo_attack(ren)), [4; 5], "8REN〜12REN は4段");
+        assert_eq!(rules.combo_attack(13), 5, "13REN(14回目)から5段");
         assert_eq!(rules.combo_attack(100), 5, "表より長いRENは最後の値");
+    }
+
+    #[test]
+    fn 攻撃が届くまでの時間() {
+        let rules = Rules::ppt2();
+        assert_eq!(rules.flight_ms(false, false), 910);
+        assert_eq!(rules.flight_ms(false, true), 1310, "相殺した残りは遅れて届く");
+        assert_eq!(rules.flight_ms(true, false), 420, "パフェは早く届く");
+        assert_eq!(rules.flight_ms(true, true), 820);
+        // 以前の設定(項目が無い)では、全部同じ時間で届く
+        let mut old = rules.clone();
+        (old.garbage.cancel_delay_ms, old.garbage.perfect_clear_delay_ms) = (0, 0);
+        assert_eq!([old.flight_ms(false, true), old.flight_ms(true, false)], [910; 2]);
     }
 
     #[test]
@@ -209,9 +240,13 @@ mod tests {
         let r = state.apply(&i, &rules);
         assert_eq!((r.lines, r.attack, r.back_to_back, r.ren), (4, 4, false, 0));
         let r = state.apply(&i, &rules);
-        // 2回目: テトリス4 + B2B1 + 1REN目0 = 5、盤面が空になるのでパフェ(10+1+0)
+        // 2回目: 盤面が空になるのでパフェ。B2B と REN は足さずに 10
         assert!(r.perfect_clear);
-        assert_eq!((r.lines, r.back_to_back, r.ren, r.attack), (4, true, 1, 11));
+        assert_eq!((r.lines, r.back_to_back, r.ren, r.attack), (4, true, 1, 10));
+        let mut old = rules.clone();
+        old.attack.perfect_clear_flat = false;
+        let mut state = PlayerState { back_to_back: true, consecutive_clears: 3, ..PlayerState::new(Board::from_rows(&rows[..4])) };
+        assert_eq!(state.apply(&i, &old).attack, 12, "足す設定なら 10 + B2B1 + 3REN1");
     }
 
     #[test]

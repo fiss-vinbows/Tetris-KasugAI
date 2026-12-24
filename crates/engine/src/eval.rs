@@ -2330,7 +2330,7 @@ tsd_stock = 1.0
         // 中あけを高く積むほど1行あたりの火力が増える(REN 表が伸びる)
         let mut tall = vec!["###....###"; 11];
         tall.push("###.######");
-        assert_eq!(ren_potential(&rules, &Board::from_rows(&tall), 0), 6 + 3 + 3 + 4 + 4 + 5 + 5);
+        assert_eq!(ren_potential(&rules, &Board::from_rows(&tall), 0), 6 + 3 + 3 + 4 + 4 + 4 + 4);
     }
 
     #[test]

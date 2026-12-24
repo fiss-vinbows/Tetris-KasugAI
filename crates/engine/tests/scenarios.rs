@@ -834,11 +834,13 @@ fn 短いrenをつなぐためにiで3列だけ消さない() {
 
 /// 【2026-12-20・ユーザー「C4Wを消化した後もRENがつながるはずなのにRENを切ったような挙動が見られました」】実機(debug_log_20261220_154745 の
 /// 71手目、Birds 対 CC2)の場面。C4W を撃ち終えて12回続けて消した後、まだ消せる手があるなら切らない(`Weights::ren_cut_on`)
+/// 【2026-12-24】減点は「次の REN の攻撃の行数」倍で効く。REN の表を実機に合わせて 12REN を5行→4行に直したので、同じ強さになるよう
+/// 確かめる重みを −6 → −7.5 にした
 #[test]
 fn 長いrenをまだ消せるうちに切らない() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/weights/birds.toml");
     let birds: Weights = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    let test = Weights { ren_cut_on: -6.0, ren_cut_on_min: 7, ..birds.clone() };
+    let test = Weights { ren_cut_on: -7.5, ren_cut_on_min: 7, ..birds.clone() };
     let board = |s: &str| Board::from_rows(&s.split('/').collect::<Vec<_>>());
     let lines = |w: &Weights, ren: u32| {
         let mut state = PlayerState::new(board(
