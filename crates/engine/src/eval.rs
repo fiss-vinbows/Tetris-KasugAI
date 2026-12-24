@@ -587,6 +587,15 @@ pub struct Weights {
     /// Noel に cc2_c4w.toml の重みをこの表として足すと、開幕C4W・Cold Clear 2 相手(倒すまで打つ)で 55.5% → 81.5%(100局)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub c4w_open: Option<Box<Weights>>,
+    /// 高くて危ない時だけ使う重み一式(設定ファイルの [danger] の表)。自分の高さ + 予告が `danger_height` 段以上で、
+    /// C4W を組んでいない(中あけが4行より少ない)時に使う。
+    /// 【2026-12-24】lemon-tea-2 との実時間150局で、負けた33局のうち22局は、C4W ではなくふつうの積みで高さ16〜21段に長くとどまって
+    /// 負けていた。ふだんの組み方と、高い時の掘り方を別々に調整できるようにする
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub danger: Option<Box<Weights>>,
+    /// `danger` を使い始める高さ(予告を含む)
+    #[serde(default)]
+    pub danger_height: u32,
     /// 中盤でも、自分の盤面がこの段数以下で予告が無ければ `c4w_open` の重みに切り替えて C4W を組み始める(0 なら切り替えない)。
     /// 撃ち終えるか、組めないまま高くなったら元の重みに戻る。`OpeningTracker::with_c4w_mid`
     /// 【2026-12-19・ユーザー「中盤の C4W を増やす」】実機の第1局は開幕の後の約680手で C4W が0回で、決着まで長引いた
@@ -627,6 +636,25 @@ pub struct Weights {
     /// 打つと 61.5% → 80.0%(幅 64 で固定)、実時間の32局では 62.5% → 68.8% で、毎秒の火力の差は −0.29 → −0.20 だった
     #[serde(default)]
     pub speculate: bool,
+    /// まだ見えていない最後の NEXT が何だった時の答えも、来うるミノごとに先に用意しておく時の、残す局面の数(幅64の時。幅に比例して増やす。
+    /// 0 なら使わない。最上位に書けば全部の区画に効く)。NEXT が届いた瞬間に `SearchResult::apply_next` で切り替える。
+    /// 【2026-12-24】実機の順番(NEXT は手を聞く約5ミリ秒前に届く)で、最後の NEXT を見せて読ませると、264局で勝率が +9.1±3.8点だった。
+    /// 読み直す時間は無いので、先に全部の場合を読んでおく
+    #[serde(default)]
+    pub next_table: u32,
+    /// 予測の1手の後、点の高い局面だけ、さらにもう1手先まで予測して読む局面の数(0 なら使わない。最上位に書けば全部の区画に効く)
+    /// 【2026-12-24・実験】最後の NEXT が読みに間に合わない実機の順番で、1手の予測が一番効いたので、2手目も試す
+    #[serde(default)]
+    pub speculate_deep: u32,
+    /// `speculate_deep` の2手目へ進める、予測した1手目の置き方の数(来うるミノごと)
+    #[serde(default)]
+    pub speculate_keep: u32,
+    /// `speculate_deep` で、同じ1手目の局面を選ぶ数の上限(0 なら制限しない)。1手目どうしを比べるので、別の1手目にも計算を分ける
+    #[serde(default)]
+    pub speculate_share: u32,
+    /// 読み終えた時に HOLD に残っているミノの点(I・O・T・L・J・S・Z の順。2026-12-24)
+    #[serde(default)]
+    pub hold_value: [f32; 7],
 }
 
 /// 盤面の評価に渡す、局面ごとの値。
@@ -865,6 +893,8 @@ impl Default for Weights {
             counter_sent: 0.0,
             counter: None,
             c4w_open: None,
+            danger: None,
+            danger_height: 0,
             c4w_mid_height: 0,
             c4w_mid_opponent: 0,
             c4w_odd_only: false,
@@ -873,6 +903,11 @@ impl Default for Weights {
             bumpiness_sq: 0.0,
             fired_board: false,
             speculate: false,
+            next_table: 0,
+            speculate_deep: 0,
+            speculate_keep: 0,
+            speculate_share: 0,
+            hold_value: [0.0; 7],
         }
     }
 }
@@ -978,8 +1013,8 @@ pub fn evaluate(w: &Weights, rules: &Rules, board: &Board, back_to_back: bool, c
     // 【2026-11-14・ユーザー「高い時はC4Wを組まない」】盤面が高い時(c4w_max_height を超えた時)も組まない
     let too_high = w.c4w_max_height > 0 && board.max_height() + garbage.extra_height > w.c4w_max_height;
     // 【2026-11-14・ユーザー「せり上がりが8段以上でC4Wを目指すのはやめてほしい」】おじゃまが多くせり上がった時も組まない
-    let garbage_rows = if w.c4w_garbage_dig_free { shape::garbage_rows_walled(board) } else { shape::garbage_rows(board) };
-    let too_high = too_high || (w.c4w_max_garbage > 0 && garbage_rows + garbage.extra_height >= w.c4w_max_garbage);
+    let garbage_rows = || if w.c4w_garbage_dig_free { shape::garbage_rows_walled(board) } else { shape::garbage_rows(board) };
+    let too_high = too_high || (w.c4w_max_garbage > 0 && !w.c4w_safety && garbage_rows() + garbage.extra_height >= w.c4w_max_garbage);
     // 【2026-12-14・ユーザー】決まった線の代わりに、組み切るまでの安全度で決める
     let too_high = if w.c4w_safety { !c4w_safe(w, board, garbage.extra_height, ctx.opponent_threat) } else { too_high };
     // 壁の穴は、高さやおじゃまの上限で C4W の評価を切った後も減点する(高い盤面で撃つ REN が壁の欠けで切れないように)

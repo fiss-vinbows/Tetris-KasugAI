@@ -25,6 +25,7 @@
 //!   --a-width / --b-width <数>  片方だけ探索の幅を変える(既定は --width)
 //!   --a-no-incoming / --b-no-incoming  --a-weights / --b-weights の側に予告を教えない(比較実験用)
 //!   --a-no-opponent / --b-no-opponent  --a-weights / --b-weights の側に相手の情報を教えない(比較実験用)
+//!   --a-sees-next / --b-sees-next      --late-next-ms の時も、その側だけは新しく見えたミノを読みに入れる(--*-weights の側だけ)
 //!   --a-speculate / --b-speculate      --a-weights / --b-weights の側で、見えているミノの先を予測して読む
 //!   --a-no-opening / --b-no-opening    --a-weights / --b-weights の側で序盤の作戦(TD系テンプレか素の状態を
 //!                       ランダムで選ぶ。設計書 8.10)を使わない
@@ -170,7 +171,7 @@ fn main() {
             if let Some(s) = &az_search {
                 label += &format!("+探索(上位{}・λ{}・μ{})", s.top_k, s.lambda, s.value_mu);
             }
-            Engine::InProcess { weights: load_weights(&path), label, width, use_incoming, use_opponent, speculate, late_next: num("--late-next-ms", 0) > 0, opening, opening_mode, incoming_lag, az, az_search }
+            Engine::InProcess { weights: load_weights(&path), label, width, use_incoming, use_opponent, speculate, late_next: num("--late-next-ms", 0) > 0 && !args.iter().any(|a| *a == format!("--{side}-sees-next")), opening, opening_mode, incoming_lag, az, az_search }
         }
         None => {
             let exe = get(&format!("--{side}")).map(PathBuf::from).unwrap_or(default);
@@ -214,6 +215,13 @@ fn main() {
             let i = next.fetch_add(1, Ordering::SeqCst);
             if i >= games {
                 break;
+            }
+            // 序盤の作戦の乱数は対局の種で決める。スレッドごとに bot を使い回すと、どの局がどのスレッドに当たるかで序盤が変わり、
+            // 同じ種どうしで比べても揃わなかった(2026-12-24)
+            for (bot, engine, side) in [(&mut a, &engines[0], 1), (&mut b, &engines[1], 2)] {
+                if matches!(engine, Engine::InProcess { .. }) {
+                    *bot = engine.create(&config.rules, (first_seed + i) * 1000 + side);
+                }
             }
             match play_game([a.as_mut(), b.as_mut()], first_seed + i, &config) {
                 Ok(r) => tx.send(r).unwrap(),

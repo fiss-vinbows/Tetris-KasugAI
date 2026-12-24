@@ -262,7 +262,16 @@ fn main() {
                     if let Some(root) = s.root.as_mut() {
                         root.push_piece(piece);
                         observe(&mut opening, root);
+                        let now = root.clone();
                         s.pending_start = false;
+                        // 【2026-12-24】来うるミノごとに用意しておいた答え(`Weights::next_table`)があれば、読み直しを待たずに切り替える
+                        if let Some(best) = s.best.as_mut() {
+                            if best.result.apply_next(piece) {
+                                best.aim = tetrisai_engine::aim::describe(&now, &best.result.plan, &rules);
+                                best.ren_target = tetrisai_engine::aim::ren_target(&now, &best.result.plan, &rules, best.downstack_ren.0);
+                                best.root = now;
+                            }
+                        }
                         // それまでの最善手は同じ局面のものなので、同じ幅まで読み直すまで残しておく
                         bot.bump_keeping_best(&mut s);
                     }

@@ -180,6 +180,29 @@ pub struct SearchResult {
     pub depth: usize,
     /// 読み終えた局面(最後の層)
     pub leaves: Vec<Leaf>,
+    /// まだ見えていない最後の NEXT が、何だった時の答えか(`Weights::next_table`。使わなければ空)
+    pub by_next: Vec<NextAnswer>,
+}
+
+/// 次に見えたミノが `piece` だった時の答え
+#[derive(Clone, Debug)]
+pub struct NextAnswer {
+    pub piece: Piece,
+    pub candidates: Vec<Candidate>,
+    pub plan: Vec<Move>,
+}
+
+impl SearchResult {
+    /// 新しく見えたミノに合わせて、用意しておいた答えに切り替える(読み直しを待たない)。用意が無ければ何もせず false を返す。
+    /// 【2026-12-24】実機の全自動は、ミノが出た瞬間に最後の NEXT を伝え、約5ミリ秒後に手を聞く。その時間では読み直せない
+    pub fn apply_next(&mut self, piece: Piece) -> bool {
+        let Some(i) = self.by_next.iter().position(|a| a.piece == piece) else { return false };
+        let answer = self.by_next.swap_remove(i);
+        self.by_next.clear(); // 使えるのは1回だけ(その次のミノの分は用意していない)
+        self.candidates = answer.candidates;
+        self.plan = answer.plan;
+        true
+    }
 }
 
 /// 探索に使うスレッドの数。1 なら並列にしない(対局を同時に何局も回す道具はこちら)。実機の bot は `--threads` で増やす
@@ -194,10 +217,57 @@ pub fn set_search_threads(n: usize) {
     SEARCH_THREADS.store(n.max(1), Ordering::Relaxed);
 }
 
+/// 画面に見えるミノの数(操作ミノ + NEXT 5個)。これより少ない時は、最後の NEXT がまだ届いていない
+const VISIBLE_PIECES: usize = 6;
+
+/// `Weights::speculate_deep` の2手目を読む、探索の幅の下限。読む局面の数もこの幅の時の数で、幅に比例して増やす
+const DEEP_MIN_WIDTH: usize = 64;
+
 /// 置いたミノが全部この高さ以上なら負け(可視20行より上で固定した)。
 const LOCK_OUT_Y: i8 = 20;
 
 /// 同じ局面をまとめるための鍵(盤面・HOLD・次のミノの位置・B2B・REN・予告の片付いた量・せり上がった量・届く攻撃・使った時間)。
+/// 同じ局面をまとめる表のハッシュ(8バイトずつ掛けて混ぜる)。標準のハッシュは外からの悪意に備えた作りで遅い
+#[derive(Default)]
+struct QuickHasher(u64);
+
+impl QuickHasher {
+    #[inline]
+    fn mix(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+impl std::hash::Hasher for QuickHasher {
+    fn finish(&self) -> u64 {
+        self.0.rotate_left(26)
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for c in bytes.chunks(8) {
+            let mut v = [0u8; 8];
+            v[..c.len()].copy_from_slice(c);
+            self.mix(u64::from_le_bytes(v));
+        }
+    }
+    #[inline]
+    fn write_u8(&mut self, v: u8) {
+        self.mix(v as u64);
+    }
+    #[inline]
+    fn write_u32(&mut self, v: u32) {
+        self.mix(v as u64);
+    }
+    #[inline]
+    fn write_u64(&mut self, v: u64) {
+        self.mix(v);
+    }
+    #[inline]
+    fn write_usize(&mut self, v: usize) {
+        self.mix(v as u64);
+    }
+}
+
 type NodeKey = (Board, Option<Piece>, usize, bool, u32, u32, u32, u32, u32, u8, u8, (bool, u32));
 
 struct Node {
@@ -299,8 +369,6 @@ fn generate_safe(board: &Board, piece: Piece, spawn: Spawn, margin: u32, out: &m
     generate_into(board, piece, spawn, out);
 }
 
-/// 探索する。`cancelled` が true を返したら途中でやめて None を返す。
-/// 置ける手が1つも無い(負け)ときも None。
 /// この手が TST(Tスピンで3ライン消し)か
 fn is_tst(state: &PlayerState, mv: &Move, rules: &Rules) -> bool {
     if mv.placement.location.piece != Piece::T || mv.placement.spin != tetrisai_core::Spin::Full {
@@ -310,6 +378,8 @@ fn is_tst(state: &PlayerState, mv: &Move, rules: &Rules) -> bool {
     after.apply(&mv.placement, rules).lines == 3
 }
 
+/// 探索する。`cancelled` が true を返したら途中でやめて None を返す。
+/// 置ける手が1つも無い(負け)ときも None。
 pub fn search(
     root: &Root,
     options: &SearchOptions,
@@ -323,6 +393,12 @@ pub fn search(
     // 【2026-12-24】先のミノの予測は、最上位の重みで入れてあれば、下の専用の重み一式に切り替わっても続ける。前は切り替わった先の
     // 設定だけを見ていたので、最上位にだけ書くと、迎え撃ち中と C4W を組む間は黙って切れていた
     let options = &SearchOptions { speculate: options.speculate || weights.speculate, ..*options };
+    // 次の設定も、最上位に書いた値を全部の区画で使う
+    // 2手先まで予測する局面の数は、幅に合わせて増やす(幅だけを広げても強くならないので、増えた時間を深さに使う)
+    let deep = weights.speculate_deep as usize * options.width / DEEP_MIN_WIDTH;
+    let deep_keep = weights.speculate_keep.max(1) as usize;
+    let next_table = weights.next_table as usize;
+    let deep_share = if weights.speculate_share == 0 { u32::MAX } else { weights.speculate_share };
     // 【2026-11-09】早撃ちの間は、C4W 相手専用の重み一式(`Weights::rush`)があればそれで考える
     // 【2026-11-14】迎え撃ちの間は、迎え撃ちの重み一式(`Weights::counter`)で考える
     let weights = match (&root.strategy, &weights.rush, &weights.counter) {
@@ -331,13 +407,22 @@ pub fn search(
         _ => match &weights.c4w_open {
             // 【2026-12-19】開幕C4W の局は、最初の C4W を撃ち終えるまで専用の重み一式で考える
             Some(open) if root.c4w_open => open.as_ref(),
-            _ => weights,
+            _ => match &weights.danger {
+                // 【2026-12-24】高くて危ない時は専用の重み一式で考える
+                Some(danger)
+                    if root.state.board.max_height() + root.incoming.iter().map(|g| g.lines).sum::<u32>() >= weights.danger_height
+                        && crate::shape::ren_rows(&root.state.board) < 4 =>
+                {
+                    danger.as_ref()
+                }
+                _ => weights,
+            },
         },
     };
     // 【2026-11-09】開幕パフェの間は、pco.rs が選んだ位置に置く(入らなければふつうに考える)
     if let Opening::Pco(loc) = &root.opening {
         if let Some(mv) = crate::pco::to_move(&root.state.board, &crate::pco::Action { loc: *loc }, rules) {
-            return Some(SearchResult { candidates: vec![Candidate { mv, score: 0.0 }], plan: vec![mv], nodes: 0, depth: 1, leaves: Vec::new() });
+            return Some(SearchResult { candidates: vec![Candidate { mv, score: 0.0 }], plan: vec![mv], nodes: 0, depth: 1, leaves: Vec::new(), by_next: Vec::new() });
         }
         let mut free = root.clone();
         free.opening = Opening::None;
@@ -391,281 +476,282 @@ pub fn search(
     let low_root = root.state.board.max_height() + incoming_total <= weights.low_tidy_height;
     let mut nodes = 0u64;
     let threads = SEARCH_THREADS.load(Ordering::Relaxed);
+    // 親1つから次の局面を全部作る(親どうしは独立なので、複数スレッドで分担できる)。`queue` は見えているミノ、`depth` は何手目か
+    let expand = |queue: &[Piece], depth: usize, pi: usize, parent: &Node| -> Vec<(NodeKey, Node)> {
+        let mut out: Vec<(NodeKey, Node)> = Vec::new();
+        let mut moves = Vec::with_capacity(64);
+        let Some(&current) = queue.get(parent.next) else { return out };
+        // (置くミノ, 置いた後の HOLD, 置いた後の next)
+        let mut options_here: [(Piece, Option<Piece>, usize); 2] = [(current, parent.hold, parent.next + 1); 2];
+        let mut count = 1;
+        match parent.hold {
+            Some(h) if h != current => {
+                options_here[1] = (h, Some(current), parent.next + 1);
+                count = 2;
+            }
+            None => {
+                if let Some(&after) = queue.get(parent.next + 1) {
+                    if after != current {
+                        options_here[1] = (after, Some(current), parent.next + 2);
+                        count = 2;
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        // あと少しで TSD になる溝(`Weights::t_near_fill`)。T が見えていて、中あけの REN を撃つ形でない時だけ数える
+        let near = if weights.t_near_fill != 0.0
+            && !root.opening.is_active()
+            && (parent.hold == Some(Piece::T) || queue[parent.next.min(queue.len())..].contains(&Piece::T))
+            && crate::shape::ren_rows(&parent.state.board) < 2
+        {
+            crate::shape::near_notches(&parent.state.board)
+        } else {
+            0
+        };
+
+        // 【2026-11-08・ユーザー「はちみつ砲の2巡目を早々にあきらめた。序盤なので組み切って」】テンプレの間は、
+        // 実際に置く手(根の手)に図どおりの手が1つでもあれば、図に無い手を選ばない(加点だけだと、評価の高い別の手で
+        // 図から外れた: debug_log_20261108_192000 の1P 局4・2P 局6)
+        // 【2026-11-11】図どおりの手が複数あれば、見えていない先のミノまで試して図どおりに置き続けられる見込みの高い手に絞り
+        // (`template_allowed`)、縛るのもテンプレの終わり(TST の後の TSD・パフェ)までにした(`template_restricted`)
+        let allowed: Vec<tetrisai_core::Placement> = match (&root.opening, depth) {
+            (Opening::Template(t), 0) if !weights.template_bonus_only && template_restricted(parent.on_template) => {
+                template_allowed(t, root, &parent.state.board, &options_here[..count], spawn, weights.spawn_margin, weights.td_plan, weights.td_free_pc, rules)
+            }
+            _ => Vec::new(),
+        };
+        let template_only = !allowed.is_empty();
+        // 【2026-12-13・ユーザー「TSTドネイトはできたらすぐ発火したほうがいい」】1手目で TST を撃てるなら TST だけを考える
+        // (`Weights::tst_fire_now`)。序盤のテンプレの間は図の手順に任せる
+        let tst_only = depth == 0
+            && weights.tst_fire_now
+            && !matches!(root.opening, Opening::Template(_))
+            && options_here[..count].iter().any(|&(piece, _, _)| {
+                piece == Piece::T && {
+                    generate_safe(&parent.state.board, piece, spawn, weights.spawn_margin, &mut moves);
+                    moves.iter().any(|mv| is_tst(&parent.state, mv, rules))
+                }
+            });
+        // 長い REN の途中で、まだ消せる手があるのに切る手の減点(`Weights::ren_cut_on`)。失う行数は次の REN の攻撃で見る
+        let cut_on = if ren_cut_on_applies(weights, parent.state.consecutive_clears)
+            && !root.opening.is_active()
+            && options_here[..count].iter().any(|&(piece, _, _)| {
+                generate_safe(&parent.state.board, piece, spawn, weights.spawn_margin, &mut moves);
+                moves.iter().any(|mv| {
+                    let mut s = parent.state;
+                    s.apply(&mv.placement, rules).lines > 0
+                })
+            }) {
+            weights.ren_cut_on * rules.combo_attack(parent.state.consecutive_clears) as f32
+        } else {
+            0.0
+        };
+        for &(piece, hold, next) in &options_here[..count] {
+            generate_safe(&parent.state.board, piece, spawn, weights.spawn_margin, &mut moves);
+            for mv in &moves {
+                if mv.placement.location.cells().iter().all(|&(_, y)| y >= LOCK_OUT_Y) {
+                    continue;
+                }
+                let off_template = template_only && !allowed.contains(&mv.placement);
+                if tst_only && !is_tst(&parent.state, mv, rules) {
+                    continue;
+                }
+                let prior = if depth == 0 && !root.root_prior.is_empty() {
+                    match root.root_prior.iter().find(|(p, _)| *p == mv.placement) {
+                        Some(&(_, b)) => b,
+                        None => continue,
+                    }
+                } else {
+                    0.0
+                };
+                let mut state = parent.state;
+                let result = state.apply(&mv.placement, rules);
+                // 図に無くても、Tスピンダブル以上とパフェは撃てる(消えた後の図と撃ち方がずれると、撃つ手が図に無い手に
+                // なる。縛るだけだと TST→TSD が 43% → 29%、TST→TSD→パフェが 21% → 15% に減った: 対戦シミュレーター)
+                // 【2026-11-11】TST の後は、図に無いパフェで TSD を飛ばさない(`tsd_pending`)
+                let pc_ok = result.perfect_clear && !matches!(&root.opening, Opening::Template(t) if tsd_pending(t));
+                if off_template && !(pc_ok || (result.spin == tetrisai_core::Spin::Full && result.lines >= 2)) {
+                    continue;
+                }
+                // 【2026-11-14・ユーザー「くろみつ砲でIミノを入れずにTSTをしようとする挙動が見られました。悪手なので修正してください」】
+                // 図の最後に入れる T が、他のミノ(TST の壁の I など)より先に来ると、図どおりの手が無くなって縛りが外れ、T を図の溝へ
+                // 入れて消えない Tスピンを選んでいた(debug_log_20261114_135512 の1P 局2 102手目)。消えないなら溝に入れない。
+                // 図から外れて序盤が終わった後も、I を待たずに同じ溝へ T を入れたので、消えない Tスピン(spin Full で 0行)は図に
+                // かかわらず選ばない(溝の壁ができる前に T を使ってしまう手。T を HOLD して壁を先に作る手が残る)
+                if result.lines == 0
+                    && mv.placement.location.piece == Piece::T
+                    && (mv.placement.spin == tetrisai_core::Spin::Full
+                        || matches!(&root.opening, Opening::Template(t) if t.premature_last(&parent.state.board, &mv.placement.location)))
+                {
+                    continue;
+                }
+                // 【2026-11-14・ユーザー「パフェ後に単発消しを入れているのを修正して」】低い時の小さな消去の点は、テンプレの間
+                // 以外で使う(パフェの後に次のテンプレが組めない「素の状態」でも単発を選んでいた)
+                let low = if matches!(root.opening, Opening::Template(_)) || low_clear_exempt(weights, parent.state.consecutive_clears, &parent.state.board) {
+                    0.0
+                } else {
+                    low_clear_value(weights, &result, parent.state.board.max_height() + parent.risen, incoming_total - parent.consumed)
+                        + triple_clear_value(weights, &result, mv.placement.location.piece, parent.state.board.max_height() + parent.risen, incoming_total - parent.consumed)
+                };
+                let (lock_ticks, clear_ticks) = if weights.clear_clock { hand_ticks(mv, &result) } else { (0, 0) };
+                let mut r = parent.reward
+                    + low
+                    + weights.tick_cost * (lock_ticks + clear_ticks) as f32
+                    + if root.strategy == crate::strategy::Strategy::Counter {
+                        counter_fire_value(weights, &result, incoming_total - parent.consumed)
+                    } else {
+                        0.0
+                    }
+                    + reward(weights, rules, mv, &result) + high_skim_value(weights, &result, parent.state.board.max_height() + parent.risen)
+                    + if root.no_c4w { 0.0 } else { ren_cut_value(weights, parent.state.consecutive_clears, result.lines, &parent.state.board, &state.board, ren_pressure(weights, incoming_total - parent.consumed, &battle)) }
+                    + if root.no_c4w { 0.0 } else { c4w_fill_value(weights, &parent.state.board, &state.board, result.lines) }
+                        + if root.opening.is_active() { 0.0 } else { t_notch_fill_value(weights, &parent.state.board, &state.board, result.lines) }
+                        + if root.opening.is_active() { 0.0 } else { t_notch_clear_value(weights, &parent.state.board, &state.board, &mv.placement.location, &result, incoming_total - parent.consumed) }
+                        + t_near_fill_value(weights, near, &state.board, mv.placement.location.piece, &result, incoming_total - parent.consumed)
+                        + if root.opening.is_active() { 0.0 } else { tetris_wait_value(weights, &parent.state.board, options_here[..count].iter().any(|o| o.0 == Piece::I), mv.placement.location.piece, &result, parent.state.board.max_height() + parent.risen + incoming_total - parent.consumed) }
+                        + if root.no_c4w || root.opening.is_active() { 0.0 } else { c4w_early_fire_value(weights, &parent.state.board, &state.board, result.lines, parent.state.consecutive_clears, parent.risen + incoming_total - parent.consumed, battle.opponent_threat) }
+                        + if root.no_c4w || root.opening.is_active() { 0.0 } else { c4w_danger_fire_value(weights, &parent.state.board, &state.board, result.lines, parent.state.consecutive_clears, parent.risen + incoming_total - parent.consumed, battle.opponent_threat) }
+                        + if root.no_c4w { 0.0 } else { c4w_donate_fire_value(weights, &parent.state.board, &result, incoming_total - parent.consumed) }
+                    + rival_fire_value(weights, root.strategy, parent.state.consecutive_clears, result.lines, &parent.state.board, battle.opponent_rows)
+                    + if root.opening.is_active() {
+                        0.0
+                    } else {
+                        tsd_fire_value(
+                            weights,
+                            &result,
+                            parent.state.board.max_height() + parent.risen,
+                            incoming_total - parent.consumed,
+)
+                    };
+                // 見えているツモの途中で切れた REN(2026-12-16)。弱い消去を数えておき、切れた手でまとめて減点する
+                let mut weak = 0;
+                if !root.opening.is_active() {
+                    if result.lines > 0 {
+                        let top = parent.state.board.max_height() + parent.risen;
+                        weak = parent.weak + ren_short_weak(weights, &result, incoming_total - parent.consumed, top) as u8;
+                    } else if parent.state.consecutive_clears >= 2 {
+                        r += weights.ren_short * parent.weak as f32;
+                    }
+                    r += c4w_tst_value(weights, &parent.state.board, &state.board, result.lines);
+                }
+                if result.lines == 0 {
+                    r += cut_on;
+                }
+                r += prior;
+                // 序盤のテンプレ: 図どおりの手に加点する。消した後は、消した回数が TEMPLATE_CLEARS に届くまで続ける
+                // (読みの中では消えた行を図から取り除かないので、消した後の加点は次に局面を受け取ってから)
+                let mut on_template = 0;
+                if let (1.., Opening::Template(t)) = (parent.on_template, &root.opening) {
+                    if t.accepts(&parent.state.board, &mv.placement.location) && !first_stage_soft(parent.on_template, &parent.state.board, mv) {
+                        r += weights.template_piece;
+                        on_template = if result.lines == 0 {
+                            parent.on_template
+                        } else if (parent.on_template as u32) < crate::opening::TEMPLATE_CLEARS {
+                            parent.on_template + 1
+                        } else {
+                            0
+                        };
+                    }
+                }
+                if matches!(root.opening, Opening::Tsd) && result.spin == tetrisai_core::Spin::Full && result.lines == 2 {
+                    r += weights.opening_tsd;
+                }
+                let t_known = hold.map_or(0, |h| (h == Piece::T) as usize)
+                    + queue[next.min(queue.len())..].iter().filter(|&&p| p == Piece::T).count();
+                let t_available = t_known.clamp(1, 2);
+                let (consumed, risen) = garbage_after(
+                    &root.incoming,
+                    incoming_total,
+                    (parent.consumed, parent.risen),
+                    parent.ticks + lock_ticks + clear_ticks,
+                    &result,
+                    rules,
+                );
+                // 中盤の TST の T は発火だけに使う(2026-12-17)。読みの中で T を発火以外に使ったかを覚えておく
+                let mut t_spent = false;
+                if weights.tst_t_only != 0.0 && !root.opening.is_active() {
+                    let piece = mv.placement.location.piece;
+                    r += tst_t_value(weights, rules, &parent.state.board, &state.board, piece, &result, parent.t_spent, t_known > 0);
+                    t_spent = parent.t_spent || t_not_fired(piece, &result);
+                }
+                let pending = incoming_total - consumed;
+                let garbage = Garbage { extra_height: risen + pending, pending };
+                // 相殺した行数 = 消費した予告のうち、せり上がらなかった分(消した手でもせり上がる規則があるので分ける。2026-11-08)
+                    let cancelled_now = (consumed - parent.consumed) - (risen - parent.risen);
+                let outgoing = parent.outgoing + result.attack - cancelled_now;
+                let burst = if result.lines > 0 { parent.burst + result.attack - cancelled_now } else { 0 };
+                let chunk = parent.chunk.max(parent.burst).max(burst);
+                let single = parent.single.max(result.attack.saturating_sub(cancelled_now));
+                let our_top = state.board.max_height() + risen + pending;
+                let ctx = EvalContext {
+                    t_available,
+                    garbage,
+                    // 【2026-12-02】ren_cut_calm で追撃が来そうにない時は、残った中あけを REN をやり直す前提で見る(続けている REN の分を上乗せしない)
+                    consecutive_clears: if weights.ren_cut_calm && !ren_pressure(weights, pending, &battle) { 0 } else { state.consecutive_clears },
+                    opponent_rows: battle.opponent_rows,
+                    opening: root.opening.is_active() && !root.opening_well,
+                    strategy: root.strategy,
+                    no_c4w: root.no_c4w,
+                    opponent_threat: battle.opponent_threat,
+                    low: low_root,
+                };
+                let score = r
+                    + evaluate(weights, rules, &state.board, state.back_to_back, &ctx)
+                    + battle_value(weights, &battle, outgoing, chunk, single, our_top, consumed - risen)
+                    + lethal_ready_value(weights, rules, &battle, &state.board, state.back_to_back, t_known > 0)
+                    + even_low_value(weights, root.state.board.max_height(), &state.board, risen + pending)
+                    + hold.map_or(0.0, |h| weights.hold_value[h as usize]);
+
+                let first = if depth == 0 { u32::MAX } else { parent.first };
+                let child = Node {
+                    state,
+                    hold,
+                    next,
+                    reward: r,
+                    score,
+                    parent: pi as u32,
+                    mv: Some(*mv),
+                    first,
+                    consumed,
+                    risen,
+                    ticks: parent.ticks + 1 + lock_ticks + clear_ticks,
+                    outgoing,
+                    burst,
+                    chunk,
+                    single,
+                    weak,
+                    t_spent,
+                    on_template,
+                };
+                let key = (
+                    state.board,
+                    hold,
+                    next,
+                    state.back_to_back,
+                    state.consecutive_clears,
+                    consumed,
+                    risen,
+                    outgoing,
+                    // まとめて届く攻撃は早撃ちの評価でだけ使う(ほかの作戦では今までどおり同じ局面とみなして1つにまとめる)
+                    if root.strategy == crate::strategy::Strategy::Rush { chunk } else { 0 },
+                    on_template,
+                    weak,
+                    // 使った時間の違いは、まだ片付いていない予告がある間だけ、先の読みに関係する
+                    (t_spent, if pending > 0 { parent.ticks + 1 + lock_ticks + clear_ticks } else { 0 }),
+                );
+                out.push((key, child));
+            }
+        }
+        out
+    };
 
     for depth in 0..depth_limit {
         let parents = &layers[depth];
         let mut children: Vec<Node> = Vec::new();
-        let mut seen: HashMap<NodeKey, usize> = HashMap::new();
+        let mut seen: HashMap<NodeKey, usize, std::hash::BuildHasherDefault<QuickHasher>> = HashMap::default();
 
-        // 親1つから次の局面を全部作る(親どうしは独立なので、複数スレッドで分担できる)
-        let expand = |pi: usize, parent: &Node| -> Vec<(NodeKey, Node)> {
-            let mut out: Vec<(NodeKey, Node)> = Vec::new();
-            let mut moves = Vec::with_capacity(64);
-            let Some(&current) = root.queue.get(parent.next) else { return out };
-            // (置くミノ, 置いた後の HOLD, 置いた後の next)
-            let mut options_here: [(Piece, Option<Piece>, usize); 2] = [(current, parent.hold, parent.next + 1); 2];
-            let mut count = 1;
-            match parent.hold {
-                Some(h) if h != current => {
-                    options_here[1] = (h, Some(current), parent.next + 1);
-                    count = 2;
-                }
-                None => {
-                    if let Some(&after) = root.queue.get(parent.next + 1) {
-                        if after != current {
-                            options_here[1] = (after, Some(current), parent.next + 2);
-                            count = 2;
-                        }
-                    }
-                }
-                _ => {}
-            }
-
-            // あと少しで TSD になる溝(`Weights::t_near_fill`)。T が見えていて、中あけの REN を撃つ形でない時だけ数える
-            let near = if weights.t_near_fill != 0.0
-                && !root.opening.is_active()
-                && (parent.hold == Some(Piece::T) || root.queue[parent.next.min(root.queue.len())..].contains(&Piece::T))
-                && crate::shape::ren_rows(&parent.state.board) < 2
-            {
-                crate::shape::near_notches(&parent.state.board)
-            } else {
-                0
-            };
-
-            // 【2026-11-08・ユーザー「はちみつ砲の2巡目を早々にあきらめた。序盤なので組み切って」】テンプレの間は、
-            // 実際に置く手(根の手)に図どおりの手が1つでもあれば、図に無い手を選ばない(加点だけだと、評価の高い別の手で
-            // 図から外れた: debug_log_20261108_192000 の1P 局4・2P 局6)
-            // 【2026-11-11】図どおりの手が複数あれば、見えていない先のミノまで試して図どおりに置き続けられる見込みの高い手に絞り
-            // (`template_allowed`)、縛るのもテンプレの終わり(TST の後の TSD・パフェ)までにした(`template_restricted`)
-            let allowed: Vec<tetrisai_core::Placement> = match (&root.opening, depth) {
-                (Opening::Template(t), 0) if !weights.template_bonus_only && template_restricted(parent.on_template) => {
-                    template_allowed(t, root, &parent.state.board, &options_here[..count], spawn, weights.spawn_margin, weights.td_plan, weights.td_free_pc, rules)
-                }
-                _ => Vec::new(),
-            };
-            let template_only = !allowed.is_empty();
-            // 【2026-12-13・ユーザー「TSTドネイトはできたらすぐ発火したほうがいい」】1手目で TST を撃てるなら TST だけを考える
-            // (`Weights::tst_fire_now`)。序盤のテンプレの間は図の手順に任せる
-            let tst_only = depth == 0
-                && weights.tst_fire_now
-                && !matches!(root.opening, Opening::Template(_))
-                && options_here[..count].iter().any(|&(piece, _, _)| {
-                    piece == Piece::T && {
-                        generate_safe(&parent.state.board, piece, spawn, weights.spawn_margin, &mut moves);
-                        moves.iter().any(|mv| is_tst(&parent.state, mv, rules))
-                    }
-                });
-            // 長い REN の途中で、まだ消せる手があるのに切る手の減点(`Weights::ren_cut_on`)。失う行数は次の REN の攻撃で見る
-            let cut_on = if ren_cut_on_applies(weights, parent.state.consecutive_clears)
-                && !root.opening.is_active()
-                && options_here[..count].iter().any(|&(piece, _, _)| {
-                    generate_safe(&parent.state.board, piece, spawn, weights.spawn_margin, &mut moves);
-                    moves.iter().any(|mv| {
-                        let mut s = parent.state;
-                        s.apply(&mv.placement, rules).lines > 0
-                    })
-                }) {
-                weights.ren_cut_on * rules.combo_attack(parent.state.consecutive_clears) as f32
-            } else {
-                0.0
-            };
-            for &(piece, hold, next) in &options_here[..count] {
-                generate_safe(&parent.state.board, piece, spawn, weights.spawn_margin, &mut moves);
-                for mv in &moves {
-                    if mv.placement.location.cells().iter().all(|&(_, y)| y >= LOCK_OUT_Y) {
-                        continue;
-                    }
-                    let off_template = template_only && !allowed.contains(&mv.placement);
-                    if tst_only && !is_tst(&parent.state, mv, rules) {
-                        continue;
-                    }
-                    let prior = if depth == 0 && !root.root_prior.is_empty() {
-                        match root.root_prior.iter().find(|(p, _)| *p == mv.placement) {
-                            Some(&(_, b)) => b,
-                            None => continue,
-                        }
-                    } else {
-                        0.0
-                    };
-                    let mut state = parent.state;
-                    let result = state.apply(&mv.placement, rules);
-                    // 図に無くても、Tスピンダブル以上とパフェは撃てる(消えた後の図と撃ち方がずれると、撃つ手が図に無い手に
-                    // なる。縛るだけだと TST→TSD が 43% → 29%、TST→TSD→パフェが 21% → 15% に減った: 対戦シミュレーター)
-                    // 【2026-11-11】TST の後は、図に無いパフェで TSD を飛ばさない(`tsd_pending`)
-                    let pc_ok = result.perfect_clear && !matches!(&root.opening, Opening::Template(t) if tsd_pending(t));
-                    if off_template && !(pc_ok || (result.spin == tetrisai_core::Spin::Full && result.lines >= 2)) {
-                        continue;
-                    }
-                    // 【2026-11-14・ユーザー「くろみつ砲でIミノを入れずにTSTをしようとする挙動が見られました。悪手なので修正してください」】
-                    // 図の最後に入れる T が、他のミノ(TST の壁の I など)より先に来ると、図どおりの手が無くなって縛りが外れ、T を図の溝へ
-                    // 入れて消えない Tスピンを選んでいた(debug_log_20261114_135512 の1P 局2 102手目)。消えないなら溝に入れない。
-                    // 図から外れて序盤が終わった後も、I を待たずに同じ溝へ T を入れたので、消えない Tスピン(spin Full で 0行)は図に
-                    // かかわらず選ばない(溝の壁ができる前に T を使ってしまう手。T を HOLD して壁を先に作る手が残る)
-                    if result.lines == 0
-                        && mv.placement.location.piece == Piece::T
-                        && (mv.placement.spin == tetrisai_core::Spin::Full
-                            || matches!(&root.opening, Opening::Template(t) if t.premature_last(&parent.state.board, &mv.placement.location)))
-                    {
-                        continue;
-                    }
-                    // 【2026-11-14・ユーザー「パフェ後に単発消しを入れているのを修正して」】低い時の小さな消去の点は、テンプレの間
-                    // 以外で使う(パフェの後に次のテンプレが組めない「素の状態」でも単発を選んでいた)
-                    let low = if matches!(root.opening, Opening::Template(_)) || low_clear_exempt(weights, parent.state.consecutive_clears, &parent.state.board) {
-                        0.0
-                    } else {
-                        low_clear_value(weights, &result, parent.state.board.max_height() + parent.risen, incoming_total - parent.consumed)
-                            + triple_clear_value(weights, &result, mv.placement.location.piece, parent.state.board.max_height() + parent.risen, incoming_total - parent.consumed)
-                    };
-                    let (lock_ticks, clear_ticks) = if weights.clear_clock { hand_ticks(mv, &result) } else { (0, 0) };
-                    let mut r = parent.reward
-                        + low
-                        + weights.tick_cost * (lock_ticks + clear_ticks) as f32
-                        + if root.strategy == crate::strategy::Strategy::Counter {
-                            counter_fire_value(weights, &result, incoming_total - parent.consumed)
-                        } else {
-                            0.0
-                        }
-                        + reward(weights, rules, mv, &result) + high_skim_value(weights, &result, parent.state.board.max_height() + parent.risen)
-                        + if root.no_c4w { 0.0 } else { ren_cut_value(weights, parent.state.consecutive_clears, result.lines, &parent.state.board, &state.board, ren_pressure(weights, incoming_total - parent.consumed, &battle)) }
-                        + if root.no_c4w { 0.0 } else { c4w_fill_value(weights, &parent.state.board, &state.board, result.lines) }
-                            + if root.opening.is_active() { 0.0 } else { t_notch_fill_value(weights, &parent.state.board, &state.board, result.lines) }
-                            + if root.opening.is_active() { 0.0 } else { t_notch_clear_value(weights, &parent.state.board, &state.board, &mv.placement.location, &result, incoming_total - parent.consumed) }
-                            + t_near_fill_value(weights, near, &state.board, mv.placement.location.piece, &result, incoming_total - parent.consumed)
-                            + if root.opening.is_active() { 0.0 } else { tetris_wait_value(weights, &parent.state.board, options_here[..count].iter().any(|o| o.0 == Piece::I), mv.placement.location.piece, &result, parent.state.board.max_height() + parent.risen + incoming_total - parent.consumed) }
-                            + if root.no_c4w || root.opening.is_active() { 0.0 } else { c4w_early_fire_value(weights, &parent.state.board, &state.board, result.lines, parent.state.consecutive_clears, parent.risen + incoming_total - parent.consumed, battle.opponent_threat) }
-                            + if root.no_c4w || root.opening.is_active() { 0.0 } else { c4w_danger_fire_value(weights, &parent.state.board, &state.board, result.lines, parent.state.consecutive_clears, parent.risen + incoming_total - parent.consumed, battle.opponent_threat) }
-                            + if root.no_c4w { 0.0 } else { c4w_donate_fire_value(weights, &parent.state.board, &result, incoming_total - parent.consumed) }
-                        + rival_fire_value(weights, root.strategy, parent.state.consecutive_clears, result.lines, &parent.state.board, battle.opponent_rows)
-                        + if root.opening.is_active() {
-                            0.0
-                        } else {
-                            tsd_fire_value(
-                                weights,
-                                &result,
-                                parent.state.board.max_height() + parent.risen,
-                                incoming_total - parent.consumed,
-)
-                        };
-                    // 見えているツモの途中で切れた REN(2026-12-16)。弱い消去を数えておき、切れた手でまとめて減点する
-                    let mut weak = 0;
-                    if !root.opening.is_active() {
-                        if result.lines > 0 {
-                            let top = parent.state.board.max_height() + parent.risen;
-                            weak = parent.weak + ren_short_weak(weights, &result, incoming_total - parent.consumed, top) as u8;
-                        } else if parent.state.consecutive_clears >= 2 {
-                            r += weights.ren_short * parent.weak as f32;
-                        }
-                        r += c4w_tst_value(weights, &parent.state.board, &state.board, result.lines);
-                    }
-                    if result.lines == 0 {
-                        r += cut_on;
-                    }
-                    r += prior;
-                    // 序盤のテンプレ: 図どおりの手に加点する。消した後は、消した回数が TEMPLATE_CLEARS に届くまで続ける
-                    // (読みの中では消えた行を図から取り除かないので、消した後の加点は次に局面を受け取ってから)
-                    let mut on_template = 0;
-                    if let (1.., Opening::Template(t)) = (parent.on_template, &root.opening) {
-                        if t.accepts(&parent.state.board, &mv.placement.location) && !first_stage_soft(parent.on_template, &parent.state.board, mv) {
-                            r += weights.template_piece;
-                            on_template = if result.lines == 0 {
-                                parent.on_template
-                            } else if (parent.on_template as u32) < crate::opening::TEMPLATE_CLEARS {
-                                parent.on_template + 1
-                            } else {
-                                0
-                            };
-                        }
-                    }
-                    if matches!(root.opening, Opening::Tsd) && result.spin == tetrisai_core::Spin::Full && result.lines == 2 {
-                        r += weights.opening_tsd;
-                    }
-                    let t_known = hold.map_or(0, |h| (h == Piece::T) as usize)
-                        + root.queue[next.min(root.queue.len())..].iter().filter(|&&p| p == Piece::T).count();
-                    let t_available = t_known.clamp(1, 2);
-                    let (consumed, risen) = garbage_after(
-                        &root.incoming,
-                        incoming_total,
-                        (parent.consumed, parent.risen),
-                        parent.ticks + lock_ticks + clear_ticks,
-                        &result,
-                        rules,
-                    );
-                    // 中盤の TST の T は発火だけに使う(2026-12-17)。読みの中で T を発火以外に使ったかを覚えておく
-                    let mut t_spent = false;
-                    if weights.tst_t_only != 0.0 && !root.opening.is_active() {
-                        let piece = mv.placement.location.piece;
-                        r += tst_t_value(weights, rules, &parent.state.board, &state.board, piece, &result, parent.t_spent, t_known > 0);
-                        t_spent = parent.t_spent || t_not_fired(piece, &result);
-                    }
-                    let pending = incoming_total - consumed;
-                    let garbage = Garbage { extra_height: risen + pending, pending };
-                    // 相殺した行数 = 消費した予告のうち、せり上がらなかった分(消した手でもせり上がる規則があるので分ける。2026-11-08)
-                        let cancelled_now = (consumed - parent.consumed) - (risen - parent.risen);
-                    let outgoing = parent.outgoing + result.attack - cancelled_now;
-                    let burst = if result.lines > 0 { parent.burst + result.attack - cancelled_now } else { 0 };
-                    let chunk = parent.chunk.max(parent.burst).max(burst);
-                    let single = parent.single.max(result.attack.saturating_sub(cancelled_now));
-                    let our_top = state.board.max_height() + risen + pending;
-                    let ctx = EvalContext {
-                        t_available,
-                        garbage,
-                        // 【2026-12-02】ren_cut_calm で追撃が来そうにない時は、残った中あけを REN をやり直す前提で見る(続けている REN の分を上乗せしない)
-                        consecutive_clears: if weights.ren_cut_calm && !ren_pressure(weights, pending, &battle) { 0 } else { state.consecutive_clears },
-                        opponent_rows: battle.opponent_rows,
-                        opening: root.opening.is_active() && !root.opening_well,
-                        strategy: root.strategy,
-                        no_c4w: root.no_c4w,
-                        opponent_threat: battle.opponent_threat,
-                        low: low_root,
-                    };
-                    let score = r
-                        + evaluate(weights, rules, &state.board, state.back_to_back, &ctx)
-                        + battle_value(weights, &battle, outgoing, chunk, single, our_top, consumed - risen)
-                        + lethal_ready_value(weights, rules, &battle, &state.board, state.back_to_back, t_known > 0)
-                        + even_low_value(weights, root.state.board.max_height(), &state.board, risen + pending);
-
-                    let first = if depth == 0 { u32::MAX } else { parent.first };
-                    let child = Node {
-                        state,
-                        hold,
-                        next,
-                        reward: r,
-                        score,
-                        parent: pi as u32,
-                        mv: Some(*mv),
-                        first,
-                        consumed,
-                        risen,
-                        ticks: parent.ticks + 1 + lock_ticks + clear_ticks,
-                        outgoing,
-                        burst,
-                        chunk,
-                        single,
-                        weak,
-                        t_spent,
-                        on_template,
-                    };
-                    let key = (
-                        state.board,
-                        hold,
-                        next,
-                        state.back_to_back,
-                        state.consecutive_clears,
-                        consumed,
-                        risen,
-                        outgoing,
-                        // まとめて届く攻撃は早撃ちの評価でだけ使う(ほかの作戦では今までどおり同じ局面とみなして1つにまとめる)
-                        if root.strategy == crate::strategy::Strategy::Rush { chunk } else { 0 },
-                        on_template,
-                        weak,
-                        // 使った時間の違いは、まだ片付いていない予告がある間だけ、先の読みに関係する
-                        (t_spent, if pending > 0 { parent.ticks + 1 + lock_ticks + clear_ticks } else { 0 }),
-                    );
-                    out.push((key, child));
-                }
-            }
-            out
-        };
         let parallel = threads > 1 && parents.len() >= PARALLEL_MIN;
         let step = if parallel { PARALLEL_CHUNK } else { 1 };
         for (ci, chunk) in parents.chunks(step).enumerate() {
@@ -673,9 +759,9 @@ pub fn search(
                 return None;
             }
             let made: Vec<Vec<(NodeKey, Node)>> = if parallel {
-                chunk.par_iter().enumerate().map(|(i, parent)| expand(ci * step + i, parent)).collect()
+                chunk.par_iter().enumerate().map(|(i, parent)| expand(&root.queue, depth, ci * step + i, parent)).collect()
             } else {
-                chunk.iter().enumerate().map(|(i, parent)| expand(ci * step + i, parent)).collect()
+                chunk.iter().enumerate().map(|(i, parent)| expand(&root.queue, depth, ci * step + i, parent)).collect()
             };
             // まとめる順は親の順(1スレッドの時と同じ結果になる)
             for (key, child) in made.into_iter().flatten() {
@@ -711,134 +797,322 @@ pub fn search(
         return None; // 置ける手が無い
     }
 
+    // 1手目の置き方(1手しか置けない時は、下で layers[1] を取り出してしまうので、先に写しておく)
+    let first_moves: Vec<Move> = layers[1].iter().map(|n| n.mv.unwrap()).collect();
+    // 1手目ごとの最善の点数(良い順)
+    let summarize = |nodes: &[Node]| -> Vec<Candidate> {
+        let mut best_of_first = vec![f32::NEG_INFINITY; first_moves.len()];
+        for node in nodes {
+            let f = node.first as usize;
+            best_of_first[f] = best_of_first[f].max(node.score);
+        }
+        let mut candidates: Vec<Candidate> =
+            first_moves.iter().zip(&best_of_first).filter(|(_, s)| s.is_finite()).map(|(&mv, &score)| Candidate { mv, score }).collect();
+        candidates.sort_by(|a, b| b.score.total_cmp(&a.score));
+        candidates
+    };
+    let best_of = |nodes: &[Node]| nodes.iter().enumerate().max_by(|a, b| a.1.score.total_cmp(&b.1.score)).map(|(i, _)| i);
+    let mut by_next: Vec<NextAnswer> = Vec::new();
+
     if options.speculate || weights.speculate {
-        let possible = root.possible_next();
-        let mut leaves = std::mem::take(&mut layers[last]);
-        // 読み終えた局面1つの点を、来うるミノの平均で付け直す
-        let rescore = |node: &mut Node| -> u64 {
-            let mut nodes = 0u64;
-            let mut moves = Vec::with_capacity(64);
-            // 次の操作ミノ: まだ見えているミノが残っていればそれ、無ければ袋の残りのどれか
-            let candidates: Vec<Piece> = match root.queue.get(node.next) {
-                Some(&p) => vec![p],
-                None => possible.clone(),
-            };
-            let mut sum = 0.0;
-            for &piece in &candidates {
-                let mut best = f32::NEG_INFINITY;
-                // 来たミノか HOLD のミノのどちらかを置ける
-                for use_piece in [Some(piece), node.hold.filter(|&h| h != piece)].into_iter().flatten() {
-                    generate_safe(&node.state.board, use_piece, spawn, weights.spawn_margin, &mut moves);
-                    for mv in &moves {
-                        if mv.placement.location.cells().iter().all(|&(_, y)| y >= LOCK_OUT_Y) {
-                            continue;
+        let firsts = first_moves.len();
+        // 局面1つに `use_piece` を置いてみて、一番良い点を返す。`has_i` は来たミノか HOLD が I か、`hold` は置いた後の HOLD。
+        // `out` があれば、置いた後の局面も全部入れる
+        let place = |node: &Node, use_piece: Piece, has_i: bool, hold: Option<Piece>, moves: &mut Vec<Move>, nodes: &mut u64, mut out: Option<&mut Vec<Node>>| -> f32 {
+            let mut best = f32::NEG_INFINITY;
+            {
+                generate_safe(&node.state.board, use_piece, spawn, weights.spawn_margin, moves);
+                for mv in moves.iter() {
+                    if mv.placement.location.cells().iter().all(|&(_, y)| y >= LOCK_OUT_Y) {
+                        continue;
+                    }
+                    let mut state = node.state;
+                    let result = state.apply(&mv.placement, rules);
+                    let (lock_ticks, clear_ticks) = if weights.clear_clock { hand_ticks(mv, &result) } else { (0, 0) };
+                    let (consumed, risen) = garbage_after(
+                        &root.incoming,
+                        incoming_total,
+                        (node.consumed, node.risen),
+                        node.ticks + lock_ticks + clear_ticks,
+                        &result,
+                        rules,
+                    );
+                    let pending = incoming_total - consumed;
+                    let garbage = Garbage { extra_height: risen + pending, pending };
+                    // 相殺した行数 = 消費した予告のうち、せり上がらなかった分(消した手でもせり上がる規則があるので分ける。2026-11-08)
+                    let cancelled_now = (consumed - node.consumed) - (risen - node.risen);
+                    let outgoing = node.outgoing + result.attack - cancelled_now;
+                    let burst = if result.lines > 0 { node.burst + result.attack - cancelled_now } else { 0 };
+                    let chunk = node.chunk.max(node.burst).max(burst);
+                    let single = node.single.max(result.attack.saturating_sub(cancelled_now));
+                    let our_top = state.board.max_height() + risen + pending;
+                    let ctx = EvalContext {
+                        t_available: 1,
+                        garbage,
+                        // 【2026-12-02】ren_cut_calm で追撃が来そうにない時は、残った中あけを REN をやり直す前提で見る(続けている REN の分を上乗せしない)
+                    consecutive_clears: if weights.ren_cut_calm && !ren_pressure(weights, pending, &battle) { 0 } else { state.consecutive_clears },
+                    opponent_rows: battle.opponent_rows,
+                        opening: root.opening.is_active() && !root.opening_well,
+                        strategy: root.strategy,
+                        no_c4w: root.no_c4w,
+                        opponent_threat: battle.opponent_threat,
+                        low: low_root,
+                    };
+                    let low = if matches!(root.opening, Opening::Template(_)) || low_clear_exempt(weights, node.state.consecutive_clears, &node.state.board) {
+                        0.0
+                    } else {
+                        low_clear_value(weights, &result, node.state.board.max_height() + node.risen, incoming_total - node.consumed)
+                    };
+                    let r = node.reward
+                        + low
+                        + weights.tick_cost * (lock_ticks + clear_ticks) as f32
+                        + if root.strategy == crate::strategy::Strategy::Counter {
+                            counter_fire_value(weights, &result, incoming_total - node.consumed)
+                        } else {
+                            0.0
                         }
-                        let mut state = node.state;
-                        let result = state.apply(&mv.placement, rules);
-                        let (lock_ticks, clear_ticks) = if weights.clear_clock { hand_ticks(mv, &result) } else { (0, 0) };
-                        let (consumed, risen) = garbage_after(
-                            &root.incoming,
-                            incoming_total,
-                            (node.consumed, node.risen),
-                            node.ticks + lock_ticks + clear_ticks,
-                            &result,
-                            rules,
-                        );
-                        let pending = incoming_total - consumed;
-                        let garbage = Garbage { extra_height: risen + pending, pending };
-                        // 相殺した行数 = 消費した予告のうち、せり上がらなかった分(消した手でもせり上がる規則があるので分ける。2026-11-08)
-                        let cancelled_now = (consumed - node.consumed) - (risen - node.risen);
-                        let outgoing = node.outgoing + result.attack - cancelled_now;
-                        let burst = if result.lines > 0 { node.burst + result.attack - cancelled_now } else { 0 };
-                        let chunk = node.chunk.max(node.burst).max(burst);
-                        let single = node.single.max(result.attack.saturating_sub(cancelled_now));
-                        let our_top = state.board.max_height() + risen + pending;
-                        let ctx = EvalContext {
-                            t_available: 1,
-                            garbage,
-                            // 【2026-12-02】ren_cut_calm で追撃が来そうにない時は、残った中あけを REN をやり直す前提で見る(続けている REN の分を上乗せしない)
-                        consecutive_clears: if weights.ren_cut_calm && !ren_pressure(weights, pending, &battle) { 0 } else { state.consecutive_clears },
-                        opponent_rows: battle.opponent_rows,
-                            opening: root.opening.is_active() && !root.opening_well,
-                            strategy: root.strategy,
-                            no_c4w: root.no_c4w,
-                            opponent_threat: battle.opponent_threat,
-                            low: low_root,
-                        };
-                        let low = if matches!(root.opening, Opening::Template(_)) || low_clear_exempt(weights, node.state.consecutive_clears, &node.state.board) {
+                        + reward(weights, rules, mv, &result) + high_skim_value(weights, &result, node.state.board.max_height() + node.risen)
+                        + if root.no_c4w { 0.0 } else { ren_cut_value(weights, node.state.consecutive_clears, result.lines, &node.state.board, &state.board, ren_pressure(weights, incoming_total - node.consumed, &battle)) }
+                        + if root.no_c4w { 0.0 } else { c4w_fill_value(weights, &node.state.board, &state.board, result.lines) }
+                        + if root.opening.is_active() { 0.0 } else { tst_t_value(weights, rules, &node.state.board, &state.board, mv.placement.location.piece, &result, node.t_spent, true) }
+                        + if root.opening.is_active() { 0.0 } else { t_notch_fill_value(weights, &node.state.board, &state.board, result.lines) }
+                        + if root.opening.is_active() { 0.0 } else { t_notch_clear_value(weights, &node.state.board, &state.board, &mv.placement.location, &result, incoming_total - node.consumed) }
+                        + if root.opening.is_active() { 0.0 } else { tetris_wait_value(weights, &node.state.board, has_i, mv.placement.location.piece, &result, node.state.board.max_height() + node.risen + incoming_total - node.consumed) }
+                        + if root.no_c4w || root.opening.is_active() { 0.0 } else { c4w_early_fire_value(weights, &node.state.board, &state.board, result.lines, node.state.consecutive_clears, node.risen + incoming_total - node.consumed, battle.opponent_threat) }
+                        + if root.no_c4w || root.opening.is_active() { 0.0 } else { c4w_danger_fire_value(weights, &node.state.board, &state.board, result.lines, node.state.consecutive_clears, node.risen + incoming_total - node.consumed, battle.opponent_threat) }
+                        + if root.no_c4w { 0.0 } else { c4w_donate_fire_value(weights, &node.state.board, &result, incoming_total - node.consumed) }
+                        + rival_fire_value(weights, root.strategy, node.state.consecutive_clears, result.lines, &node.state.board, battle.opponent_rows)
+                        + if root.opening.is_active() {
                             0.0
                         } else {
-                            low_clear_value(weights, &result, node.state.board.max_height() + node.risen, incoming_total - node.consumed)
-                        };
-                        let s = node.reward
-                            + low
-                            + weights.tick_cost * (lock_ticks + clear_ticks) as f32
-                            + if root.strategy == crate::strategy::Strategy::Counter {
-                                counter_fire_value(weights, &result, incoming_total - node.consumed)
-                            } else {
-                                0.0
-                            }
-                            + reward(weights, rules, mv, &result) + high_skim_value(weights, &result, node.state.board.max_height() + node.risen)
-                            + if root.no_c4w { 0.0 } else { ren_cut_value(weights, node.state.consecutive_clears, result.lines, &node.state.board, &state.board, ren_pressure(weights, incoming_total - node.consumed, &battle)) }
-                            + if root.no_c4w { 0.0 } else { c4w_fill_value(weights, &node.state.board, &state.board, result.lines) }
-                            + if root.opening.is_active() { 0.0 } else { tst_t_value(weights, rules, &node.state.board, &state.board, mv.placement.location.piece, &result, node.t_spent, true) }
-                            + if root.opening.is_active() { 0.0 } else { t_notch_fill_value(weights, &node.state.board, &state.board, result.lines) }
-                            + if root.opening.is_active() { 0.0 } else { t_notch_clear_value(weights, &node.state.board, &state.board, &mv.placement.location, &result, incoming_total - node.consumed) }
-                            + if root.opening.is_active() { 0.0 } else { tetris_wait_value(weights, &node.state.board, (piece == Piece::I || node.hold == Some(Piece::I)), mv.placement.location.piece, &result, node.state.board.max_height() + node.risen + incoming_total - node.consumed) }
-                            + if root.no_c4w || root.opening.is_active() { 0.0 } else { c4w_early_fire_value(weights, &node.state.board, &state.board, result.lines, node.state.consecutive_clears, node.risen + incoming_total - node.consumed, battle.opponent_threat) }
-                            + if root.no_c4w || root.opening.is_active() { 0.0 } else { c4w_danger_fire_value(weights, &node.state.board, &state.board, result.lines, node.state.consecutive_clears, node.risen + incoming_total - node.consumed, battle.opponent_threat) }
-                            + if root.no_c4w { 0.0 } else { c4w_donate_fire_value(weights, &node.state.board, &result, incoming_total - node.consumed) }
-                            + rival_fire_value(weights, root.strategy, node.state.consecutive_clears, result.lines, &node.state.board, battle.opponent_rows)
-                            + if root.opening.is_active() {
-                                0.0
-                            } else {
-                                tsd_fire_value(
-                                    weights,
-                                    &result,
-                                    node.state.board.max_height() + node.risen,
-                                    incoming_total - node.consumed,
+                            tsd_fire_value(
+                                weights,
+                                &result,
+                                node.state.board.max_height() + node.risen,
+                                incoming_total - node.consumed,
 )
-                            }
-                            + evaluate(weights, rules, &state.board, state.back_to_back, &ctx)
-                            + battle_value(weights, &battle, outgoing, chunk, single, our_top, consumed - risen)
-                            + lethal_ready_value(weights, rules, &battle, &state.board, state.back_to_back, true)
-                            + even_low_value(weights, root.state.board.max_height(), &state.board, risen + pending);
-                        nodes += 1;
-                        best = best.max(s);
+                        };
+                    let s = r
+                        + evaluate(weights, rules, &state.board, state.back_to_back, &ctx)
+                        + battle_value(weights, &battle, outgoing, chunk, single, our_top, consumed - risen)
+                        + lethal_ready_value(weights, rules, &battle, &state.board, state.back_to_back, true)
+                        + even_low_value(weights, root.state.board.max_height(), &state.board, risen + pending)
+                        + hold.map_or(0.0, |h| weights.hold_value[h as usize]);
+                    *nodes += 1;
+                    best = best.max(s);
+                    if let Some(out) = out.as_deref_mut() {
+                        out.push(Node {
+                            state,
+                            hold,
+                            next: node.next + 1,
+                            reward: r,
+                            score: s,
+                            parent: node.parent,
+                            mv: node.mv,
+                            first: node.first,
+                            consumed,
+                            risen,
+                            ticks: node.ticks + 1 + lock_ticks + clear_ticks,
+                            outgoing,
+                            burst,
+                            chunk,
+                            single,
+                            weak: 0,
+                            t_spent: node.t_spent,
+                            on_template: 0,
+                        });
                     }
                 }
-                // 置けないミノが来たら負け
-                sum += if best.is_finite() { best } else { -1000.0 };
             }
-            node.score = sum / candidates.len() as f32;
-            nodes
+            best
         };
-        let parallel = threads > 1 && leaves.len() >= PARALLEL_MIN;
-        for chunk in leaves.chunks_mut(if parallel { PARALLEL_CHUNK } else { 1 }) {
-            if cancelled() {
-                return None;
+        // 置けないミノが来たら負け
+        let lost = |best: f32| if best.is_finite() { best } else { -1000.0 };
+        // `pieces` のどれかが来た時の、一番良い点の平均。HOLD のミノを置く手の点は、来たミノが I かどうかでしか変わらないので、
+        // 1回(多くて2回)だけ計算して使い回す
+        let average = |node: &Node, pieces: &[Piece], moves: &mut Vec<Move>, nodes: &mut u64| -> f32 {
+            let mut held: [Option<f32>; 2] = [None; 2];
+            let mut sum = 0.0;
+            for &piece in pieces {
+                let has_i = piece == Piece::I || node.hold == Some(Piece::I);
+                let mut best = place(node, piece, has_i, node.hold, moves, nodes, None);
+                if let Some(h) = node.hold.filter(|&h| h != piece) {
+                    let b = match held[has_i as usize] {
+                        Some(b) => b,
+                        None => place(node, h, has_i, None, moves, nodes, None),
+                    };
+                    held[has_i as usize] = Some(b);
+                    best = best.max(b + weights.hold_value[piece as usize]);
+                }
+                sum += lost(best);
             }
-            nodes += if parallel { chunk.par_iter_mut().map(rescore).sum::<u64>() } else { chunk.iter_mut().map(rescore).sum() };
+            sum / pieces.len() as f32
+        };
+        // 読み終えた局面の点を、見えていない先のミノの予測で付け直す。`queue` は見えているミノ、`possible` はその次に来うるミノ
+        let refine = |queue: &[Piece], possible: &[Piece], leaves: &mut Vec<Node>| -> Option<u64> {
+            let mut nodes = 0u64;
+            // 読み終えた局面1つの点を、来うるミノの平均で付け直す
+            let rescore = |node: &mut Node| -> u64 {
+                let mut nodes = 0u64;
+                let mut moves = Vec::with_capacity(64);
+                // 次の操作ミノ: まだ見えているミノが残っていればそれ、無ければ袋の残りのどれか
+                node.score = match queue.get(node.next) {
+                    Some(&p) => average(node, &[p], &mut moves, &mut nodes),
+                    None => average(node, possible, &mut moves, &mut nodes),
+                };
+                nodes
+            };
+            // さらに1手先まで予測して付け直す(`Weights::speculate_deep`)。1手目の置き方は、来うるミノごとに点の高い数個だけ残す
+            let rescore_deep = |node: &mut Node| -> u64 {
+                let mut nodes = 0u64;
+                let mut moves = Vec::with_capacity(64);
+                let visible = queue.get(node.next).copied();
+                let candidates: Vec<Piece> = visible.map_or_else(|| possible.to_vec(), |p| vec![p]);
+                let top = |v: &mut Vec<Node>| {
+                    v.sort_by(|a, b| b.score.total_cmp(&a.score));
+                    v.truncate(deep_keep);
+                };
+                // HOLD のミノを置いた局面(来たミノが I かどうかの2通り。置いた後の HOLD は後で入れる)
+                let mut held: [Option<Vec<Node>>; 2] = [None, None];
+                let mut children: Vec<Node> = Vec::with_capacity(128);
+                let mut sum = 0.0;
+                for &piece in &candidates {
+                    let has_i = piece == Piece::I || node.hold == Some(Piece::I);
+                    children.clear();
+                    place(node, piece, has_i, node.hold, &mut moves, &mut nodes, Some(&mut children));
+                    top(&mut children);
+                    if let Some(h) = node.hold.filter(|&h| h != piece) {
+                        let from_hold = held[has_i as usize].get_or_insert_with(|| {
+                            let mut v = Vec::with_capacity(64);
+                            place(node, h, has_i, None, &mut moves, &mut nodes, Some(&mut v));
+                            top(&mut v);
+                            v
+                        });
+                        let value = weights.hold_value[piece as usize];
+                        children.extend(from_hold.iter().map(|n| Node { hold: Some(piece), score: n.score + value, ..*n }));
+                        top(&mut children);
+                    }
+                    let mut rest: Vec<Piece> = if visible.is_some() { possible.to_vec() } else { possible.iter().copied().filter(|&p| p != piece).collect() };
+                    if rest.is_empty() {
+                        rest = Piece::ALL.to_vec();
+                    }
+                    let mut best = f32::NEG_INFINITY;
+                    for child in &children {
+                        best = best.max(average(child, &rest, &mut moves, &mut nodes));
+                    }
+                    sum += lost(best);
+                }
+                node.score = sum / candidates.len() as f32;
+                nodes
+            };
+            let parallel = threads > 1 && leaves.len() >= PARALLEL_MIN;
+            for chunk in leaves.chunks_mut(if parallel { PARALLEL_CHUNK } else { 1 }) {
+                if cancelled() {
+                    return None;
+                }
+                nodes += if parallel { chunk.par_iter_mut().map(rescore).sum::<u64>() } else { chunk.iter_mut().map(rescore).sum() };
+            }
+            // 幅を広げながら何度も読む時は、狭いうちは2手目を読まない(同じ計算を繰り返さない)
+            if deep > 0 && options.width >= DEEP_MIN_WIDTH {
+                // 2手目まで付け直した局面だけで決める(読む手数の違う点は比べられないので、残りは候補から外す)
+                leaves.sort_by(|a, b| b.score.total_cmp(&a.score));
+                let mut used = vec![0u32; firsts];
+                let (mut top, mut i) = (0, 0);
+                while i < leaves.len() && top < deep {
+                    let n = &mut used[leaves[i].first as usize];
+                    *n += 1;
+                    if *n <= deep_share {
+                        leaves.swap(top, i);
+                        top += 1;
+                    }
+                    i += 1;
+                }
+                for leaf in &mut leaves[top..] {
+                    leaf.score = f32::NEG_INFINITY;
+                }
+                for chunk in leaves[..top].chunks_mut(if threads > 1 { PARALLEL_CHUNK } else { 1 }) {
+                    if cancelled() {
+                        return None;
+                    }
+                    nodes += if threads > 1 { chunk.par_iter_mut().map(rescore_deep).sum::<u64>() } else { chunk.iter_mut().map(rescore_deep).sum() };
+                }
+            }
+            Some(nodes)
+        };
+        let possible = root.possible_next();
+        let mut leaves = std::mem::take(&mut layers[last]);
+        let table = next_table * options.width / DEEP_MIN_WIDTH;
+        if table > 0 && root.queue.len() < VISIBLE_PIECES {
+            // まだ見えていない最後の NEXT が何だった時の答えも、来うるミノごとに用意する(`Weights::next_table`)
+            let mut sums = vec![0.0f32; leaves.len()];
+            for &piece in &possible {
+                let mut queue = root.queue.clone();
+                queue.push(piece);
+                let mut rest: Vec<Piece> = possible.iter().copied().filter(|&p| p != piece).collect();
+                if rest.is_empty() {
+                    rest = Piece::ALL.to_vec();
+                }
+                let mut best = vec![f32::NEG_INFINITY; leaves.len()];
+                let mut children: Vec<Node> = Vec::new();
+                let mut seen: HashMap<NodeKey, usize, std::hash::BuildHasherDefault<QuickHasher>> = HashMap::default();
+                let parallel = threads > 1 && leaves.len() >= PARALLEL_MIN;
+                let step = if parallel { PARALLEL_CHUNK } else { 1 };
+                for (ci, chunk) in leaves.chunks(step).enumerate() {
+                    if cancelled() {
+                        return None;
+                    }
+                    let made: Vec<Vec<(NodeKey, Node)>> = if parallel {
+                        chunk.par_iter().enumerate().map(|(i, leaf)| expand(&queue, last, ci * step + i, leaf)).collect()
+                    } else {
+                        chunk.iter().enumerate().map(|(i, leaf)| expand(&queue, last, ci * step + i, leaf)).collect()
+                    };
+                    for (key, child) in made.into_iter().flatten() {
+                        nodes += 1;
+                        let b = &mut best[child.parent as usize];
+                        *b = b.max(child.score);
+                        match seen.get(&key) {
+                            Some(&i) if children[i].score >= child.score => {}
+                            Some(&i) => children[i] = child,
+                            None => {
+                                seen.insert(key, children.len());
+                                children.push(child);
+                            }
+                        }
+                    }
+                }
+                for (sum, b) in sums.iter_mut().zip(best) {
+                    *sum += lost(b);
+                }
+                if children.len() > table {
+                    children.select_nth_unstable_by(table - 1, |a, b| b.score.total_cmp(&a.score));
+                    children.truncate(table);
+                }
+                nodes += refine(&queue, &rest, &mut children)?;
+                let Some(i) = best_of(&children) else { continue };
+                let mut plan = vec![children[i].mv.unwrap()];
+                let mut node = &leaves[children[i].parent as usize];
+                for d in (1..=last).rev() {
+                    plan.push(node.mv.unwrap());
+                    if d > 1 {
+                        node = &layers[d - 1][node.parent as usize];
+                    }
+                }
+                plan.reverse();
+                by_next.push(NextAnswer { piece, candidates: summarize(&children), plan });
+            }
+            for (leaf, sum) in leaves.iter_mut().zip(sums) {
+                leaf.score = sum / possible.len() as f32;
+            }
+        } else {
+            nodes += refine(&root.queue, &possible, &mut leaves)?;
         }
         layers[last] = leaves;
     }
 
-    // 1手目ごとの最善の点数
-    let mut best_of_first = vec![f32::NEG_INFINITY; layers[1].len()];
-    for node in &layers[last] {
-        let f = node.first as usize;
-        best_of_first[f] = best_of_first[f].max(node.score);
-    }
-    let mut candidates: Vec<Candidate> = layers[1]
-        .iter()
-        .zip(&best_of_first)
-        .filter(|(_, &s)| s.is_finite())
-        .map(|(n, &s)| Candidate { mv: n.mv.unwrap(), score: s })
-        .collect();
-    candidates.sort_by(|a, b| b.score.total_cmp(&a.score));
+    let candidates = summarize(&layers[last]);
 
     // 最善の読み筋をたどる
-    let best = layers[last].iter().enumerate().max_by(|a, b| a.1.score.total_cmp(&b.1.score)).map(|(i, _)| i)?;
+    let best = best_of(&layers[last])?;
     let mut plan = Vec::with_capacity(last);
     let mut i = best;
     for d in (1..=last).rev() {
@@ -861,7 +1135,7 @@ pub fn search(
             outgoing: n.outgoing,
         })
         .collect();
-    Some(SearchResult { candidates, plan, nodes, depth: last, leaves })
+    Some(SearchResult { candidates, plan, nodes, depth: last, leaves, by_next })
 }
 
 #[cfg(test)]
@@ -1144,22 +1418,132 @@ mod tests {
     }
 
     #[test]
+    fn 高くて危ない時だけ専用の重みで考える() {
+        // 【2026-12-24】`Weights::danger` は「自分の高さ + 予告」が `danger_height` 以上で、中あけが4行より少ない時だけ使う
+        let rules = Rules::ppt2();
+        let danger = Weights { holes: -20.0, height: -3.0, ..Weights::default() };
+        let usual = Weights { danger_height: 14, ..Weights::default() };
+        let split = Weights { danger: Some(Box::new(danger.clone())), ..usual.clone() };
+        // 右端だけを空けた高さ `h` の盤面と、中央4列を空けた(C4W の)高さ `h` の盤面
+        let flat = |h: u32| Board { cols: std::array::from_fn(|x| if x == 9 { 0 } else { (1u64 << h) - 1 }) };
+        let center = |h: u32| Board { cols: std::array::from_fn(|x| if (3..7).contains(&x) { 0b1 } else { (1u64 << h) - 1 }) };
+        let root = |board: Board, coming: u32| Root {
+            state: PlayerState::new(board),
+            queue: vec![Piece::T, Piece::S, Piece::O],
+            bag: vec![Piece::Z, Piece::L, Piece::J, Piece::I],
+            incoming: if coming > 0 { vec![IncomingGarbage { lines: coming, delay: 1 }] } else { Vec::new() },
+            ..Default::default()
+        };
+        let scores = |root: &Root, w: &Weights| {
+            let r = search(root, &SearchOptions { width: 16, max_depth: 6, speculate: false }, w, &rules, &|| false).expect("手がある");
+            r.candidates.iter().map(|c| (c.mv.placement, c.score)).collect::<Vec<_>>()
+        };
+        for (name, root, used) in [
+            ("低い", root(flat(8), 0), false),
+            ("境目の1段下", root(flat(13), 0), false),
+            ("高い", root(flat(14), 0), true),
+            ("予告を足すと高い", root(flat(8), 6), true),
+            ("高いが C4W を組んでいる", root(center(14), 0), false),
+        ] {
+            assert_ne!(scores(&root, &danger), scores(&root, &usual), "{name}: 重みで点が変わる局面で比べる");
+            assert_eq!(scores(&root, &split), scores(&root, if used { &danger } else { &usual }), "{name}");
+        }
+    }
+
+    #[test]
     fn 何スレッドで読んでも同じ手と同じ点になる() {
         rayon::ThreadPoolBuilder::new().num_threads(4).build_global().ok();
         let rules = Rules::ppt2();
-        let weights = Weights { speculate: true, ..Weights::default() };
         let mut root = Root { queue: vec![Piece::T, Piece::I, Piece::O, Piece::L], bag: vec![Piece::S, Piece::Z, Piece::J], ..Default::default() };
         for (x, h) in [3, 3, 0, 4, 4, 5, 2, 2, 3, 3].into_iter().enumerate() {
             root.state.board.cols[x] = (1u64 << h) - 1;
         }
-        let run = |threads: usize| {
+        let run = |threads: usize, weights: &Weights| {
             set_search_threads(threads);
-            let r = search(&root, &SearchOptions { width: 64, max_depth: 6, speculate: false }, &weights, &rules, &|| false).unwrap();
+            let r = search(&root, &SearchOptions { width: 64, max_depth: 6, speculate: false }, weights, &rules, &|| false).unwrap();
             (r.nodes, r.candidates.iter().map(|c| (c.mv.placement, c.score)).collect::<Vec<_>>(), r.plan.iter().map(|m| m.placement).collect::<Vec<_>>())
         };
-        let (one, many) = (run(1), run(4));
-        set_search_threads(1);
-        assert_eq!(one, many);
+        for (deep, table) in [(0, 0), (8, 0), (0, 32), (4, 16)] {
+            let weights = Weights { speculate: true, next_table: table, speculate_deep: deep, speculate_keep: 2, ..Weights::default() };
+            let (one, many) = (run(1, &weights), run(4, &weights));
+            set_search_threads(1);
+            assert_eq!(one, many, "2手先まで読む局面 {deep}・ミノごとの用意 {table}");
+        }
+    }
+
+    #[test]
+    fn 一手しか置けない局面でも先を読んで落ちない() {
+        // 【2026-12-24】負ける寸前(次のミノが出られない)で1手目しか読めない時に、先のミノの予測が配列の外を見て落ちた
+        let rules = Rules::ppt2();
+        // 見えているミノが操作中の1個だけなら、読めるのは1手目だけ
+        let root = Root { queue: vec![Piece::T], bag: vec![Piece::S, Piece::Z, Piece::I], ..Default::default() };
+        for (deep, table) in [(0, 0), (8, 0), (0, 32), (8, 32)] {
+            let weights = Weights { speculate: true, next_table: table, speculate_deep: deep, speculate_keep: 2, speculate_share: 2, ..Weights::default() };
+            let r = search(&root, &SearchOptions { width: 64, max_depth: 6, speculate: false }, &weights, &rules, &|| false).expect("置き場所がある");
+            assert!(r.depth == 1 && !r.candidates.is_empty(), "予測2手 {deep}・ミノごとの用意 {table}");
+        }
+    }
+
+    #[test]
+    fn 用意しておいた答えは最後のミノを見て読んだ時と同じ() {
+        // 【2026-12-24】最後の NEXT が届く前に、来うるミノごとの答えを用意しておく(`Weights::next_table`)。
+        // 幅と同じ数の局面を残せば、そのミノを見てから同じ幅で読んだ時と同じ手になる
+        let rules = Rules::ppt2();
+        let board = Board::from_rows(&[
+            "#.........",
+            "###...##..",
+            "####.####.",
+            "#########.",
+            "#########.",
+        ]);
+        let root = Root {
+            state: PlayerState::new(board),
+            hold: Some(Piece::L),
+            queue: vec![Piece::T, Piece::S, Piece::I, Piece::O, Piece::J],
+            bag: vec![Piece::Z, Piece::L, Piece::T],
+            ..Default::default()
+        };
+        let weights = Weights { speculate: true, next_table: 64, ..Weights::default() };
+        let options = SearchOptions { width: 64, max_depth: 6, speculate: false };
+        let before = search(&root, &options, &weights, &rules, &|| false).expect("手がある");
+        assert_eq!(before.by_next.len(), 3, "来うるミノは3種類");
+        for piece in [Piece::Z, Piece::L, Piece::T] {
+            let mut known = root.clone();
+            known.push_piece(piece);
+            let seen = search(&known, &options, &weights, &rules, &|| false).expect("手がある");
+            assert!(seen.by_next.is_empty(), "全部見えている時は用意しない");
+            let mut quick = before.clone();
+            assert!(quick.apply_next(piece));
+            assert_eq!(quick.candidates[0].mv.placement, seen.candidates[0].mv.placement, "{piece:?}");
+            assert!((quick.candidates[0].score - seen.candidates[0].score).abs() < 1e-3, "{piece:?}");
+            assert_eq!(quick.plan.len(), 6, "{piece:?}: 最後のミノまでの読み筋");
+            assert_eq!(quick.plan[0].placement, quick.candidates[0].mv.placement);
+            assert!(!quick.apply_next(piece), "使えるのは1回だけ");
+        }
+        assert!(!before.clone().apply_next(Piece::S), "来ないはずのミノの用意は無い");
+    }
+
+    #[test]
+    fn 二手先まで予測すると読んだ局面だけから選ぶ() {
+        let rules = Rules::ppt2();
+        let mut root = Root { queue: vec![Piece::T, Piece::I, Piece::O], hold: Some(Piece::L), bag: vec![Piece::S, Piece::Z, Piece::J], ..Default::default() };
+        for (x, h) in [3, 3, 0, 4, 4, 5, 2, 2, 3, 3].into_iter().enumerate() {
+            root.state.board.cols[x] = (1u64 << h) - 1;
+        }
+        let run = |width: usize, deep: u32, share: u32| {
+            let weights = Weights { speculate: true, speculate_deep: deep, speculate_keep: 2, speculate_share: share, ..Weights::default() };
+            search(&root, &SearchOptions { width, max_depth: 6, speculate: false }, &weights, &rules, &|| false).unwrap()
+        };
+        let (one, two) = (run(64, 0, 0), run(64, 6, 0));
+        assert!(two.nodes > one.nodes, "2手目の分だけ多く読む");
+        assert_eq!(two.leaves.iter().filter(|l| l.score.is_finite()).count(), 6, "付け直した局面だけが残る");
+        assert_eq!(two.plan[0].placement, two.candidates[0].mv.placement);
+        // 1手目ごとに分けると、選べる1手目が増える
+        let spread = run(64, 6, 1);
+        assert_eq!(spread.candidates.len(), 6);
+        assert!(two.candidates.len() < 6, "分けないと同じ1手目に偏る");
+        // 狭い幅では2手目を読まない
+        assert_eq!(run(32, 6, 0).nodes, run(32, 0, 0).nodes);
     }
 
     #[test]

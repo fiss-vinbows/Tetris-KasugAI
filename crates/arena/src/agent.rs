@@ -293,7 +293,11 @@ impl Agent for EngineAgent {
     fn suggest(&mut self) -> io::Result<Option<Placement>> {
         let Some(root) = &self.root else { return Ok(None) };
         let options = SearchOptions { width: self.width, max_depth: 6, speculate: self.speculate };
-        let result = search(root, &options, &self.weights, &self.rules, &|| false);
+        let mut result = search(root, &options, &self.weights, &self.rules, &|| false);
+        // 新しく見えたミノは、読み直さずに、用意しておいた答えの切り替えにだけ使う(実機の bot と同じ。`Weights::next_table`)
+        if let (Some(r), Some(&piece)) = (result.as_mut(), self.unseen.first()) {
+            r.apply_next(piece);
+        }
         if let (Some(history), Some(r)) = (self.history.as_mut(), &result) {
             history.push((root.clone(), r.clone()));
         }
