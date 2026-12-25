@@ -26,6 +26,10 @@
 //!   --vs-cc2 [exe]        +側と−側を、同じミノ列で Cold Clear 2(TBP の bot。1手 --think-ms、既定 100ms)と1局ずつ戦わせて
 //!                          比べる(2026-11-14・ユーザー「Cold Clear 2 相手に勝率を上げたい。7割を目指す」)。exe を省くと
 //!                          ../Tetris/external/cold-clear-2 の release。こちらの開幕は --own-opening(この時の既定 random)
+//!   --own-opening <指定>   調整する側の開幕(bot の `--opening` と同じ値。style= は使えない)。既定は、相手を決めない時は両側とも
+//!                          default、--vs の時は no_c4w、--vs-cc2 の時は random。中盤の C4W などの設定は重みの値を使う
+//!   --sees-next            最後の NEXT を、読む前から見せる(2026-12-24 より前の動き)。既定は実機と同じく、読み終えてから見せて、
+//!                          用意しておいた答え(`Weights::next_table`)の切り替えにだけ使う(対戦シミュレーターの --late-next-ms 5 と同じ)
 //!   --fix a,b,c            名前を挙げた重みを動かさない(2026-11-16。ユーザーが決めた値を守る。例: spin_clears[2])
 //!   --guard-tsd            1回動かすたびに、「B2B が切れていても TSD の溝を掘り REN で崩さない」局面(engine の search.rs の
 //!                          テストと同じ)を幅 8・64・1024 で確かめ、崩れる向きの更新は捨てる(2026-11-16・ユーザー「テストを守って調整し直す」)
@@ -46,7 +50,7 @@ use tetrisai_arena::agent::{Agent, EngineAgent};
 use tetrisai_arena::tbp::TbpBot;
 use tetrisai_arena::game::{play_game, GameConfig};
 use tetrisai_core::Rules;
-use tetrisai_engine::{OpeningMode, OpeningTracker, Weights};
+use tetrisai_engine::{OpeningMode, Weights};
 
 /// 調整する重みの名前(Weights のフィールド。配列は [添字])。
 const NAMES: [&str; 61] = [
@@ -320,11 +324,21 @@ fn main() {
     if let Some(exe) = &vs_cc2 {
         assert!(exe.exists(), "Cold Clear 2 の実行ファイルが無い: {}", exe.display());
     }
-    let own_default = if vs_cc2.is_some() { "random" } else { "no_c4w" };
+    // 【2026-12-24】相手を決めない時(+側と−側が直接戦う)も、対戦シミュレーターと同じく開幕の作戦を使う。前は使わずに打っていて、
+    // テンプレも、中盤の C4W(`Weights::c4w_mid_height`)と専用の重み(`c4w_open`)も出ない打ち方で比べていた
+    let own_default = if vs_cc2.is_some() {
+        "random"
+    } else if vs.is_some() {
+        "no_c4w"
+    } else {
+        "default"
+    };
     let own_opening = OpeningMode::parse(&get("--own-opening").unwrap_or_else(|| own_default.to_string())).expect("--own-opening の値");
+    let late_next = !args.iter().any(|a| a == "--sees-next");
     let config = GameConfig {
         rules: rules.clone(),
-        late_next: Duration::ZERO,
+        // Cold Clear 2 にも同じ順番で見せる(同じプロセスの中の探索は `EngineAgent::late_next` で再現する)
+        late_next: if late_next { Duration::from_millis(5) } else { Duration::ZERO },
         rise_think: Duration::ZERO,
         decide_in_clear: [false; 2],
         clear_think: Duration::ZERO,
@@ -391,6 +405,12 @@ fn main() {
     let mut rng = StdRng::seed_from_u64(0x5EED ^ k as u64 ^ seed_offset.wrapping_mul(0x9E37_79B9));
     let mut recent = Vec::new();
 
+    let agent = |w: &Weights, label: &str, mode: OpeningMode, seed: u64| {
+        let mut agent = EngineAgent::new(w.clone(), rules.clone(), width, label).with_opening(mode, seed);
+        agent.late_next = late_next;
+        agent
+    };
+
     while started.elapsed() < deadline && k < max_iterations {
         let c = perturbation(c0, k);
         let delta: Vec<f64> =
@@ -412,17 +432,12 @@ fn main() {
                     }
                     let seed = first_seed + (g / 2) as u64;
                     let plus_first = g.is_multiple_of(2);
+                    // 序盤の作戦の乱数は、対局の種と先手・後手で決める(+側と−側で同じになる。対戦シミュレーターとも同じ)
+                    let opening_seeds = [seed * 1000 + 1, seed * 1000 + 2];
                     if let Some(exe) = &vs_cc2 {
                         // 同じミノ列で、+側と−側がそれぞれ Cold Clear 2 と1局ずつ(こちらが先手)
                         let w = if plus_first { &plus } else { &minus };
-                        let mut own = EngineAgent::new(w.clone(), rules.clone(), width, "own");
-                        own.opening = Some(OpeningTracker::with_mode(seed, own_opening)
-                                .with_after_pc(w.after_pc_seed, w.after_pc_no_rival)
-                                .with_attacked_well(w.td_attacked_well, w.td_attacked_clears)
-                                .with_after_pc_vs_c4w(w.after_pc_vs_c4w_plain)
-                                .with_pc_check(w.td_pc_check)
-                                .with_td_pick(w.td_pick)
-                                .with_free_pc(w.td_free_pc));
+                        let mut own = agent(w, "own", own_opening, opening_seeds[0]);
                         let mut rival = TbpBot::spawn(exe, &[]).expect("Cold Clear 2 を起動できない");
                         let result = play_game([&mut own as &mut dyn Agent, &mut rival], seed, &config).expect("Cold Clear 2 との対局に失敗");
                         let mut t = tally.lock().unwrap();
@@ -442,17 +457,8 @@ fn main() {
                         } else {
                             vs_openings[(g / 2) % vs_openings.len()]
                         };
-                        let mut own = EngineAgent::new(if plus_first { plus.clone() } else { minus.clone() }, rules.clone(), width, "own");
-                        let mut rival = EngineAgent::new(vs.clone(), rules.clone(), width, "vs");
-                        let w = if plus_first { &plus } else { &minus };
-                        own.opening = Some(OpeningTracker::with_mode(seed, own_opening)
-                                .with_after_pc(w.after_pc_seed, w.after_pc_no_rival)
-                                .with_attacked_well(w.td_attacked_well, w.td_attacked_clears)
-                                .with_after_pc_vs_c4w(w.after_pc_vs_c4w_plain)
-                                .with_pc_check(w.td_pc_check)
-                                .with_td_pick(w.td_pick)
-                                .with_free_pc(w.td_free_pc));
-                        rival.opening = Some(OpeningTracker::with_mode(seed ^ 0x55, mode));
+                        let mut own = agent(if plus_first { &plus } else { &minus }, "own", own_opening, opening_seeds[0]);
+                        let mut rival = agent(vs, "vs", mode, opening_seeds[1]);
                         let result = play_game([&mut own, &mut rival], seed, &config).expect("同じプロセス内の対局は失敗しない");
                         let mut t = tally.lock().unwrap();
                         match (result.winner, plus_first) {
@@ -464,8 +470,9 @@ fn main() {
                         t.3 += (result.stats[0].pieces + result.stats[1].pieces) as u64;
                         continue;
                     }
-                    let mut p = EngineAgent::new(plus.clone(), rules.clone(), width, "+");
-                    let mut m = EngineAgent::new(minus.clone(), rules.clone(), width, "-");
+                    let [plus_seed, minus_seed] = if plus_first { opening_seeds } else { [opening_seeds[1], opening_seeds[0]] };
+                    let mut p = agent(&plus, "+", own_opening, plus_seed);
+                    let mut m = agent(&minus, "-", own_opening, minus_seed);
                     p.use_opponent = use_opponent;
                     m.use_opponent = use_opponent;
                     let result = if plus_first {

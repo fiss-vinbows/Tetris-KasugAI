@@ -3,7 +3,7 @@
 use std::io;
 
 use tetrisai_core::{Piece, Placement, PlayerState, Rules};
-use tetrisai_engine::{search, IncomingGarbage, OpeningTracker, Opponent, Root, SearchOptions, StrategyTracker, Weights};
+use tetrisai_engine::{search, IncomingGarbage, OpeningMode, OpeningTracker, Opponent, Root, SearchOptions, StrategyTracker, Weights};
 
 use crate::battle::{Incoming, Player, Seen};
 
@@ -131,7 +131,7 @@ pub struct EngineAgent {
     pub late_next: bool,
     /// まだ読みに入れていない、新しく見えたミノ(`late_next`)
     unseen: Vec<Piece>,
-    /// Some なら、手を聞かれるたびに局面と探索の結果を残す(AlphaZero 型の学習の記録。tetrisai-az。2026-12-04)
+    /// Some なら、手を聞かれるたびに局面(`visible_root`)と探索の結果を残す(AlphaZero 型の学習の記録。tetrisai-az。2026-12-04)
     pub history: Option<Vec<(Root, tetrisai_engine::SearchResult)>>,
 }
 
@@ -163,6 +163,40 @@ impl EngineAgent {
     /// 今の局面(bot が知っている範囲)
     pub fn root(&self) -> Option<&Root> {
         self.root.as_ref()
+    }
+
+    /// 序盤の作戦を使う。開幕と中盤の C4W の設定は重みから渡す(`tune`・`az_record`・`c4w_audit`)。
+    /// 【2026-12-24】前は道具ごとに書き並べていて、中盤の C4W などの後から足した設定が抜けていた。重みに設定を足したら、ここと
+    /// 対戦シミュレーター(`main.rs` の `Engine::create`)に足す
+    pub fn with_opening(mut self, mode: OpeningMode, seed: u64) -> Self {
+        let w = &self.weights;
+        self.opening = Some(
+            OpeningTracker::with_mode(seed, mode)
+                .with_after_pc(w.after_pc_seed, w.after_pc_no_rival)
+                .with_attacked_well(w.td_attacked_well, w.td_attacked_clears)
+                .with_after_pc_vs_c4w(w.after_pc_vs_c4w_plain)
+                .with_pc_check(w.td_pc_check)
+                .with_td_pick(w.td_pick)
+                .with_free_pc(w.td_free_pc)
+                .with_c4w_mid(w.c4w_mid_height)
+                .with_c4w_mid_opponent(w.c4w_mid_opponent)
+                .with_c4w_odd_only(w.c4w_odd_only),
+        );
+        self
+    }
+
+    /// もう見えているが、まだ `root` に入れていない最後の NEXT(`late_next`)
+    pub fn unseen(&self) -> Option<Piece> {
+        self.unseen.first().copied()
+    }
+
+    /// 手を聞かれた時に見えている局面(`root` に、まだ入れていない最後の NEXT も足したもの)
+    pub fn visible_root(&self) -> Option<Root> {
+        let mut root = self.root.clone()?;
+        for &p in &self.unseen {
+            root.push_piece(p);
+        }
+        Some(root)
     }
 
     /// 今の作戦(道具で数えるため)。
@@ -298,8 +332,12 @@ impl Agent for EngineAgent {
         if let (Some(r), Some(&piece)) = (result.as_mut(), self.unseen.first()) {
             r.apply_next(piece);
         }
-        if let (Some(history), Some(r)) = (self.history.as_mut(), &result) {
-            history.push((root.clone(), r.clone()));
+        if self.history.is_some() {
+            // 答えは最後の NEXT に合わせて選んであるので、局面にもそのミノを入れて残す(2026-12-24)
+            let seen = self.visible_root();
+            if let (Some(history), Some(root), Some(r)) = (self.history.as_mut(), seen, &result) {
+                history.push((root, r.clone()));
+            }
         }
         Ok(result.and_then(|r| r.candidates.first().map(|c| c.mv.placement)))
     }
@@ -336,5 +374,36 @@ impl Agent for EngineAgent {
 
     fn name(&self) -> String {
         self.label.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 後から見えた最後のミノは答えの切り替えと記録の局面に入る() {
+        let rules = Rules::ppt2();
+        let weights = Weights { speculate: true, next_table: 64, ..Weights::default() };
+        let mut agent = EngineAgent::new(weights.clone(), rules.clone(), 16, "test");
+        agent.late_next = true;
+        agent.history = Some(Vec::new());
+        agent.root = Some(Root {
+            hold: Some(Piece::L),
+            queue: vec![Piece::T, Piece::S, Piece::I, Piece::O, Piece::J],
+            bag: vec![Piece::Z, Piece::L, Piece::T],
+            ..Default::default()
+        });
+        agent.unseen = vec![Piece::L];
+        let chosen = agent.suggest().unwrap().expect("手がある");
+        let options = SearchOptions { width: 16, max_depth: 6, speculate: false };
+        let mut expected = search(agent.root().unwrap(), &options, &weights, &rules, &|| false).unwrap();
+        assert!(expected.apply_next(Piece::L), "ミノごとの答えがある");
+        assert_eq!(chosen, expected.candidates[0].mv.placement);
+        let (seen, result) = &agent.history.as_ref().unwrap()[0];
+        assert_eq!(seen.queue, [Piece::T, Piece::S, Piece::I, Piece::O, Piece::J, Piece::L]);
+        assert_eq!(seen.bag, [Piece::Z, Piece::T]);
+        assert_eq!(result.candidates[0].mv.placement, chosen);
+        assert_eq!(agent.root().unwrap().queue.len(), 5, "読む局面には、まだ入れない");
     }
 }

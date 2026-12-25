@@ -236,16 +236,20 @@ target/release/tetrisai-arena.exe --games 100 --a-weights config/weights/fenrir.
 SPSA で調整します。途中経過は `--out` のフォルダに保存され、続きから再開できます。オプションは `crates/arena/src/bin/tune.rs` の先頭に書いてあります。
 
 ```bash
-target/release/tune.exe --out records/tune_new --init config/weights/fenrir.toml --hours 2 --width 64 --games 64 --block-margin 1 --timed
+target/release/tune.exe --out records/tune_new --init config/weights/fenrir.toml --own-opening td --hours 2 --width 64 --games 64 --block-margin 1 --timed
 ```
+
+`--own-opening` は開幕の作戦です(bot の `--opening` と同じ値。`style=` は使えません)。最後の NEXT は、対戦シミュレーターの `--late-next-ms 5` と同じく、実機の順番で見せます。
 
 ### C4W の使い方の集計
 
 発火できた割合や、REN を切った手の数を数えます。オプションは `crates/arena/src/bin/c4w_audit.rs` の先頭に書いてあります。
 
 ```bash
-target/release/c4w_audit.exe --weights config/weights/fenrir.toml --games 200 --block-margin 1
+target/release/c4w_audit.exe --weights config/weights/fenrir.toml --opening td --games 200
 ```
+
+対局は、対戦シミュレーターと同じ進め方(手の時間・攻撃が届くまでの時間・NEXT が見える順番を実機に合わせる)で、どちらかが倒れるまで打ちます。`--opponent <重み>` で相手の重みを変えられます。集計は両側の手を合わせた数です。
 
 ### 突き合わせ
 

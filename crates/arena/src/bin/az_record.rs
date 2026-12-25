@@ -1,10 +1,12 @@
-//! AlphaZero 型の学習(M1 の蒸留)の記録を作る: 今の探索(Rydia など)どうしを対戦させ、1手ごとに
+//! AlphaZero 型の学習(M1 の蒸留)の記録を作る: 今の探索(Fenrir など)どうしを対戦させ、1手ごとに
 //! 「局面・合法手・探索の点・選んだ手」と、局が終わってから分かる「先 30手の攻撃・受けたおじゃま・負けたか・勝敗」を残す。
 //!
 //! 使い方:
 //!   az_record --weights <重み.toml> [--b-weights <重み.toml>] --out <出力.bin>
-//!             [--games 100] [--seed 1] [--threads N] [--width 64] [--max-pieces 300] [--opening td]
+//!             [--games 100] [--seed 1] [--threads N] [--width 64] [--max-pieces 300] [--opening td] [--sees-next]
 //! 対局の設定は学習室と同じ(時間あり・壁 1行・手数の上限で判定)。
+//! 最後の NEXT は実機と同じ順番で見せる(読み終えてから見え、用意しておいた答えの切り替えにだけ使う。対戦シミュレーターの
+//! `--late-next-ms` と同じ)。記録の局面には、そのミノも入れる。`--sees-next` なら、前と同じく読む前から見せる。
 //! 出力は1局面 `tetrisai_az::RECORD_BYTES` バイトの並び。横に <出力>.json(形の版・局面の数)を書く。
 
 use std::fs::File;
@@ -17,7 +19,7 @@ use tetrisai_arena::agent::EngineAgent;
 use tetrisai_arena::game::{play_game_observed, GameConfig};
 use tetrisai_az::{Pending, FORMAT_VERSION, RECORD_BYTES};
 use tetrisai_core::Rules;
-use tetrisai_engine::{OpeningMode, OpeningTracker, Weights};
+use tetrisai_engine::{OpeningMode, Weights};
 
 /// 価値の目標を数える先の手数(設計書 5.3)
 const HORIZON: usize = 30;
@@ -27,17 +29,9 @@ fn load_weights(path: &str) -> Weights {
     toml::from_str(&text).unwrap_or_else(|e| panic!("重みのファイルの形式が違う: {path}: {e}"))
 }
 
-fn make_agent(weights: &Weights, rules: &Rules, width: usize, mode: OpeningMode, seed: u64) -> EngineAgent {
-    let mut agent = EngineAgent::new(weights.clone(), rules.clone(), width, "rec");
-    agent.opening = Some(
-        OpeningTracker::with_mode(seed, mode)
-            .with_after_pc(weights.after_pc_seed, weights.after_pc_no_rival)
-            .with_attacked_well(weights.td_attacked_well, weights.td_attacked_clears)
-            .with_after_pc_vs_c4w(weights.after_pc_vs_c4w_plain)
-            .with_pc_check(weights.td_pc_check)
-            .with_td_pick(weights.td_pick)
-            .with_free_pc(weights.td_free_pc),
-    );
+fn make_agent(weights: &Weights, rules: &Rules, width: usize, late_next: bool, mode: OpeningMode, seed: u64) -> EngineAgent {
+    let mut agent = EngineAgent::new(weights.clone(), rules.clone(), width, "rec").with_opening(mode, seed);
+    agent.late_next = late_next;
     agent.history = Some(Vec::new());
     agent
 }
@@ -59,13 +53,14 @@ fn main() {
     let games = num("--games", 100);
     let first_seed = num("--seed", 1);
     let width = num("--width", 64) as usize;
+    let late_next = !args.iter().any(|a| a == "--sees-next");
     let mode = OpeningMode::parse(&get("--opening").unwrap_or("td".into())).expect("--opening の値が分からない");
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2) as u64;
     let threads = num("--threads", (cores / 2).max(1)).min(games).max(1);
     let config = Arc::new(GameConfig {
         rules: Rules::ppt2(),
         think: Duration::ZERO,
-        late_next: Duration::ZERO,
+        late_next: Duration::ZERO, // 同じプロセスの中の探索には効かない(`EngineAgent::late_next` で再現する)
         rise_think: Duration::ZERO,
         decide_in_clear: [false; 2],
         clear_think: Duration::ZERO,
@@ -82,7 +77,7 @@ fn main() {
     let next = Arc::new(AtomicU64::new(0));
     let (tx, rx) = mpsc::channel::<GameRecord>();
     let mut handles = Vec::new();
-    for t in 0..threads {
+    for _ in 0..threads {
         let (next, tx, config, wa, wb) = (next.clone(), tx.clone(), config.clone(), wa.clone(), wb.clone());
         handles.push(std::thread::spawn(move || loop {
             let i = next.fetch_add(1, Ordering::SeqCst);
@@ -90,9 +85,9 @@ fn main() {
                 break;
             }
             let seed = first_seed + i;
-            // 序盤の作戦の乱数は対局ごとに変える(同じ種なら同じ記録になる)
-            let mut a = make_agent(&wa, &config.rules, width, mode, seed * 1000 + t * 2 + 1);
-            let mut b = make_agent(&wb, &config.rules, width, mode, seed * 1000 + t * 2 + 2);
+            // 序盤の作戦の乱数は対局の種だけで決める(同じ種なら、どのスレッドが打っても同じ記録になる。対戦シミュレーターとも同じ)
+            let mut a = make_agent(&wa, &config.rules, width, late_next, mode, seed * 1000 + 1);
+            let mut b = make_agent(&wb, &config.rules, width, late_next, mode, seed * 1000 + 2);
             // 置いた後の (攻撃の合計, 受けたおじゃまの合計)
             let mut after: [Vec<(u32, u32)>; 2] = [Vec::new(), Vec::new()];
             let result = match play_game_observed([&mut a, &mut b], seed, &config, &mut |side, p| {
@@ -158,6 +153,7 @@ fn main() {
         "games": done,
         "first_seed": first_seed,
         "width": width,
+        "late_next": late_next,
         "horizon": HORIZON,
         "weights": get("--weights"),
         "b_weights": get("--b-weights"),
