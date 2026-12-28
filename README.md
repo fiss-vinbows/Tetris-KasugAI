@@ -6,14 +6,14 @@
 
 支援ツール [UED(Universal Engine Dock)](https://github.com/fiss-vinbows/Universal_Engine_Dock) の思考エンジンとして使っています。Tetris Bot Protocol(TBP)に対応しています。
 
-最新版は **v1.3.0「Fenrir」**(2026-12-24)です。[Releases](https://github.com/fiss-vinbows/Tetris-KasugAI/releases) からダウンロードできます。
+最新版は **v1.3.1「Alice」**(2026-12-28)です。[Releases](https://github.com/fiss-vinbows/Tetris-KasugAI/releases) からダウンロードできます。
 
 ## 特徴
 
 - **手作りの評価関数 + 自動調整**: ビーム探索で先を読み、置いた後の盤面に点を付けます。評価の重みは、対戦シミュレーターの対局の結果から自動で調整します
 - **見えていない NEXT の予測**: 最後の NEXT が見える前に、来うるミノごとの答えを用意しておき、見えた瞬間に切り替えます。その先に来るミノも2手先まで予測します
 - **C4W(中あけ REN)**: 中央4列をあけて積み、REN を切らさずに撃ちます。開幕だけでなく、中盤でも自分の盤面が低ければ組み直します
-- **Tスピン**: TSD・TST の溝や、TST→TSD につながる C-spin の形を評価できます。どれだけ狙うかは重みで変わります(Fenrir は C-spin の形には加点していません)
+- **Tスピン**: TSD・TST の溝や、TST→TSD につながる C-spin の形を評価できます。どれだけ狙うかは重みで変わります(Alice は C-spin の形には加点していません)
 - **開幕の作戦**(`--opening`):
   - TD系テンプレ(テトリス堂の図。TST→TSD→パフェまで続けます)
   - 開幕TSD・種3C4W
@@ -24,35 +24,32 @@
 
 ## 強さ
 
-v1.3.0(Fenrir)の成績です。開幕はどれも TDテンプレ(`td`)です。
+v1.3.1(Alice)の成績です。開幕はどれも TDテンプレ(`td`)です。
 
 | 測った場所 | 相手 | 局数 | 成績 | 95%信頼区間 |
 |---|---|---:|---:|---:|
-| 対戦シミュレーター | [lemon-tea-2](https://github.com/citrus610/lemon-tea-2) | 132 | **84.8%** | 78〜90% |
-| 対戦シミュレーター | [Cold Clear 2](https://github.com/MinusKelvin/cold-clear-2) | 66 | **93.9%** | 85〜98% |
-| 実機(ぷよテト2、UED の全自動) | lemon-tea-2 | 11 | **10勝1敗** | 62〜98% |
+| 対戦シミュレーター | [lemon-tea-2](https://github.com/citrus610/lemon-tea-2) | 264 | **89.8%** | 86〜93% |
+| 対戦シミュレーター | [Cold Clear 2](https://github.com/MinusKelvin/cold-clear-2) | 198 | **93.9%** | 90〜96% |
+| 実機(ぷよテト2、UED の全自動)※ | lemon-tea-2 | 22 | **20勝2敗** | 71〜99% |
 
 - 対戦シミュレーターは、1手 0.1秒で、NEXT を実機と同じ順番で渡し、どちらかが倒れるまで打ちました。同じ条件で打つ方法は「[対戦シミュレーター](#対戦シミュレーター)」にあります
-- 実機の置きミスは 0回(2,569手)でした。その前の12局は6勝6敗です。ラインを消した後の手を、最後の NEXT が見える前に決めてしまう全自動の不具合があり、直した後が10勝1敗です
+- ※ 実機は、Tスピンミニの直しを足す前の重みで打ちました(2026-12-25)。置きミスは 0回(6,789手)です。直しを足した後の実機の対局は、まだありません
 
 残っている弱点は2つです。
 
-- ただの1〜2段消しが、まだ lemon-tea-2 より多い(100手あたり 2.0回 対 1.3回)
-- C4W を高く積んだ所で相手のパフェを受けると負けやすい
+- T を TSD に使わず、置くだけにする割合が、まだ lemon-tea-2 より多い(C4W の間を除いて 38% 対 22%)
+- C4W を組めるのは相手のマスが奇数の時だけなので、v1.3.0 より1局が長くなりやすい
 
-### v1.3.0 で変えた所
+### v1.3.1 で変えた所
 
-`fenrir` は、Garruk(v1.2.4)から学習し直し、まだ見えていない NEXT を予測する読みを足した重みです。Cold Clear 2 より手ごわい lemon-tea-2 に勝つことを目標にしました。
+`alice` は、Fenrir(v1.3.0)の C4W の組み方と中盤の重みを直し、Tスピンミニを使いすぎる癖をなくした重みです。
 
-- **見えていない NEXT の予測**: 実機では、最後の NEXT は手を決める直前まで見えません。来うるミノごとの答えの用意(`next_table`)と、2手先までの予測(`speculate`・`speculate_deep`)で補います
-- **C4W の組み方**: C4W を組む間の重みを選び直し、その間は探索の幅を32までにしました(`width_cap`)
-- **弱い消去を減らす**: ただの1〜2段消しを減らし、T を TSD に使う配分にしました
+- **C4W は相手がパフェを取れない時だけ組む**: 相手のマスの数が奇数の間は、相手はパフェを取れません。その間だけ C4W を組みます(`c4w_odd_only`)。実機の22局では、C4W を組んでいる間に受けたパフェが 0回になりました
+- **弱い消去を減らす**: 中盤の重みを、対局の記録から求めた「その後の攻撃」の値を目安に選び直しました。REN の始まりのただの1〜2段消しは、実機で 100手あたり 2.0回から 1.1回に減り、lemon-tea-2(1.2回)と同じくらいになりました
+- **Tスピンミニを使いすぎない**: ミニは B2B をつなぎますが、1回に約1.4秒かかる割に、攻撃は B2B の1行だけです。点を下げて、ほかに良い手が無い時だけ使うようにしました。高く積んで危ない時(予告と合わせて14段以上)は、1段でも早く消す方が先なので、点は下げていません
+- **評価の項目**: その後の攻撃につながる形の点を4つ足しました(`t_near`・`well_ready`・`col_transitions`・`ready_rows`)
 
-思考エンジンも直しました。
-
-- 新しい NEXT が届いた時に、深く読んだ手を浅い手で上書きしていた不具合を直しました
-- 置き場所の生成と形の判定を速くし、探索全体が約2倍の速さになりました(選ぶ手は同じ)
-- 攻撃の行数と届くまでの時間を、実機のログに合わせました(REN の攻撃は 10〜12REN が4行・13REN から5行、パフェは REN と B2B を足さず10行)
+打ち方の一覧から、「標準」(`standard`)と「B2B 重視」(`b2b`)を外しました。重みのファイルはリポジトリに残しています。
 
 ### これまでの版
 
@@ -60,6 +57,7 @@ v1.3.0(Fenrir)の成績です。開幕はどれも TDテンプレ(`td`)です。
 
 | 版 | 重み | 主に変えた所 | シミュレーターの勝率(対 Cold Clear 2) | 実機(対 Cold Clear 2) |
 |---|---|---|---|---|
+| [v1.3.0](https://github.com/fiss-vinbows/Tetris-KasugAI/releases/tag/v1.3.0) | Fenrir | まだ見えていない NEXT を予測して読む。探索を約2倍に速くした | 93.9%(66局)※4 | lemon-tea-2 に10勝1敗 ※4 |
 | [v1.2.4](https://github.com/fiss-vinbows/Tetris-KasugAI/releases/tag/v1.2.4) | Garruk | 長い REN を途中で切らない。空中で止める手を使わない | 82.4%(512局) | 10勝2敗 ※1 |
 | [v1.2.3](https://github.com/fiss-vinbows/Tetris-KasugAI/releases/tag/v1.2.3) | Birds | 中盤でも C4W を組み直す。REN を撃ち切る | 種3C4W 89.3%(300局)・TDテンプレ 85.0%(100局)※2 | 2勝0敗(種3C4W) |
 | [v1.2.2](https://github.com/fiss-vinbows/Tetris-KasugAI/releases/tag/v1.2.2) | Noel | C4W を安全度で狙う。打てるテトリスを先延ばししない | 66.2%(1000局)※1 ※3 | 5勝2敗 ※1 |
@@ -73,6 +71,7 @@ v1.3.0(Fenrir)の成績です。開幕はどれも TDテンプレ(`td`)です。
 - ※1 配布した重みに最後の調整(Garruk は相手のパフェへの警戒、Noel はテトリスの先延ばしの減点)を足す前の成績です
 - ※2 Cold Clear 2 が置けない手を出して負けになった局を除くと、82.2% と 77.9% です
 - ※3 引き分けを0.5点と数えた値です
+- ※4 lemon-tea-2 には、シミュレーターで 84.8%(132局)です。実機では、全自動の不具合を直す前の12局は6勝6敗でした
 
 ## 名前の由来
 
@@ -88,7 +87,7 @@ UED には KasugAI が同梱されていますが、同梱の版はここの最�
 
 1. zip を展開し、`kasugai` フォルダを好きな場所に置きます
 2. UED のメイン画面で「エンジンの登録…」を押し、ゲーム種別「テトリス」を選びます
-3. 一覧の「KasugAI」を選んで「変更…」を押し、実行ファイルに `kasugai\tetrisai-bot.exe`、評価の重みに「はい」→ `kasugai\fenrir.toml` を選びます
+3. 一覧の「KasugAI」を選んで「変更…」を押し、実行ファイルに `kasugai\tetrisai-bot.exe`、評価の重みに「はい」→ `kasugai\alice.toml` を選びます
 4. 「Save」を押します
 
 開幕は TDテンプレで使います。別の名前で登録する方法などは、zip の中の README.txt にあります。
@@ -106,7 +105,7 @@ cargo build --release -p tetrisai-bot
 `target/release/tetrisai-bot.exe` ができます。標準入出力で TBP を話すので、TBP に対応したクライアントから起動します。
 
 ```bash
-target/release/tetrisai-bot.exe --config config/weights/fenrir.toml --opening td
+target/release/tetrisai-bot.exe --config config/weights/alice.toml --opening td
 ```
 
 | オプション | 内容 |
@@ -115,7 +114,7 @@ target/release/tetrisai-bot.exe --config config/weights/fenrir.toml --opening td
 | `--opening <指定>` | 開幕の作戦と打ち方(下の表) |
 | `--max-width <数>` | 探索の幅の上限(既定 1024) |
 | `--threads <数>` | 1局面の読みを分担するスレッドの数(既定 1)。選ぶ手は変わらず、同じ時間で深く読めます |
-| `--speculate` | 見えているミノの先を予測して読みます。Fenrir は重みの側で有効にしているので、付けなくても働きます |
+| `--speculate` | 見えているミノの先を予測して読みます。Fenrir と Alice は重みの側で有効にしているので、付けなくても働きます |
 | `--no-opening` | 開幕の作戦を使いません |
 
 くわしい説明と TBP の独自の拡張は、`crates/bot/src/main.rs` の先頭にあります。
@@ -125,7 +124,7 @@ target/release/tetrisai-bot.exe --config config/weights/fenrir.toml --opening td
 | 値 | 開幕 |
 |---|---|
 | `default` | TDテンプレか素の積みを、対局ごとに半々で選ぶ |
-| `td` | TDテンプレ(組めるものが無ければ素の積み)。Fenrir のおすすめ |
+| `td` | TDテンプレ(組めるものが無ければ素の積み)。Alice のおすすめ |
 | `tsd` | 開幕TSD |
 | `seed3` | 種3C4W(最初から C4W を組む) |
 | `pco` | 開幕パフェ(見込みが低ければ、TDテンプレか開幕TSD) |
@@ -135,7 +134,7 @@ target/release/tetrisai-bot.exe --config config/weights/fenrir.toml --opening td
 
 - 「`td+tsd+seed3+pco`」のように `+` でつなぐと、その中から対局ごとに均等に選びます(`pco` は、組める見込みがあれば先に狙います)
 - `no_mid_c4w` を足すと、中盤も C4W を使いません(開幕C4W を選んだ局を除く)
-- `style=名前` を足すと、`--config` と同じフォルダの `styles.toml` で引いた重みを、`--config` の代わりに読みます(例: `--opening td+style=fenrir`、`--opening td+tsd+no_mid_c4w+style=b2b`)
+- `style=名前` を足すと、`--config` と同じフォルダの `styles.toml` で引いた重みを、`--config` の代わりに読みます(例: `--opening td+style=alice`、`--opening td+tsd+no_mid_c4w+style=garruk`)
 
 ### 重み
 
@@ -143,7 +142,8 @@ target/release/tetrisai-bot.exe --config config/weights/fenrir.toml --opening td
 
 | 打ち方(`style=`) | ファイル | 内容 |
 |---|---|---|
-| `fenrir` | `fenrir.toml` | **v1.3.0 のおすすめ**。開幕 `td` |
+| `alice` | `alice.toml` | **v1.3.1 のおすすめ**。開幕 `td` |
+| `fenrir` | `fenrir.toml` | v1.3.0 のおすすめ。開幕 `td` |
 | `garruk` | `garruk.toml` | v1.2.4 のおすすめ。開幕 `td` |
 | `birds` | `birds.toml` | v1.2.3 のおすすめ。開幕 `seed3` か `td` |
 | `noel` | `noel.toml` | v1.2.2 のおすすめ。開幕 `td` |
@@ -151,15 +151,15 @@ target/release/tetrisai-bot.exe --config config/weights/fenrir.toml --opening td
 | `rocbouquet` | `rocbouquet.toml` | v1.2.0 のおすすめ。開幕 `td` |
 | `kain` | `kain.toml` | v1.1.0 のおすすめ。開幕 `td` |
 | `rydia` | `rydia.toml` | v1.0.0 のおすすめ。開幕 `td` |
-| `b2b` | `b2b.toml` | B2B 重視(TSD の点が大きく、相手の C4W には迎え撃つ) |
-| `standard` | `run16.toml` | 標準(v1.0.0 より前からの重み) |
 
-コードネームのある重み(Rydia から Fenrir まで)を使うと、bot は TBP の info で「KasugAI_Fenrir」のように名乗ります。
+配布物の重みを使うと、bot は TBP の info で「KasugAI_Alice」のように名乗ります。
 
-配布物に入れていない、用途の決まった重みもあります。
+配布物に入れていない重みもあります。使う時は `--config` でファイルを渡します。
 
 | ファイル | 内容 |
 |---|---|
+| `run16.toml` | 標準(v1.0.0 より前からの重み。v1.3.0 までは配布物に入れていた) |
+| `b2b.toml` | B2B 重視(TSD の点が大きく、相手の C4W には迎え撃つ。v1.3.0 までは配布物に入れていた) |
 | `cc2_c4w.toml` | 開幕 `seed3` で Cold Clear 2 と戦う専用(run16 から Cold Clear 2 相手に自動調整) |
 | `run17_td.toml` | TDテンプレを前提にした重み(速攻を受けたら TSD の後に C4W へ移る) |
 | `run16_rush.toml` | 相手が C4W を目指したら、C4W で対抗せずに攻撃で潰す(早撃ち) |
@@ -198,17 +198,17 @@ cargo test
 
 ```bash
 cargo build --release
-target/release/tetrisai-arena.exe --games 100 --a-weights config/weights/fenrir.toml --a-opening td --late-next-ms 5 --max-pieces 3000 --block-margin 1 --timed --adjudicate
+target/release/tetrisai-arena.exe --games 100 --a-weights config/weights/alice.toml --a-opening td --late-next-ms 5 --max-pieces 3000 --block-margin 1 --timed --adjudicate
 ```
 
-`--a-weights` は、探索を直接呼び、時間ではなく幅(`--width`、既定 128)で読む量を決めます。「[強さ](#強さ)」の表は、bot の exe に実際に 0.1秒ずつ考えさせて測りました。シミュレーターが exe に渡すのは `--config` だけなので、開幕を選ぶには、次の1行を書いた `target/release/kasugai_fenrir.cmd` を作って `--a` に渡します。
+`--a-weights` は、探索を直接呼び、時間ではなく幅(`--width`、既定 128)で読む量を決めます。「[強さ](#強さ)」の表は、bot の exe に実際に 0.1秒ずつ考えさせて測りました。シミュレーターが exe に渡すのは `--config` だけなので、開幕を選ぶには、次の1行を書いた `target/release/kasugai_alice.cmd` を作って `--a` に渡します。
 
 ```bat
-@"%~dp0tetrisai-bot.exe" --config "%~dp0..\..\config\weights\fenrir.toml" --opening td
+@"%~dp0tetrisai-bot.exe" --config "%~dp0..\..\config\weights\alice.toml" --opening td
 ```
 
 ```bash
-target/release/tetrisai-arena.exe --games 66 --a target/release/kasugai_fenrir.cmd --think-ms 100 --late-next-ms 5 --max-pieces 3000 --block-margin 1 --timed --adjudicate
+target/release/tetrisai-arena.exe --games 66 --a target/release/kasugai_alice.cmd --think-ms 100 --late-next-ms 5 --max-pieces 3000 --block-margin 1 --timed --adjudicate
 ```
 
 lemon-tea-2 と対戦する時は、`--b <lemon-tea-2.exe>` を足します。配布元のままでは正しく動かないことがあるので、UED の標準プラグインの[手順](https://github.com/fiss-vinbows/Universal_Engine_Dock/blob/main/plugins/tbp_engines/lemon-tea-2/README.md)で組み立てたものを使ってください。
@@ -216,7 +216,7 @@ lemon-tea-2 と対戦する時は、`--b <lemon-tea-2.exe>` を足します。�
 重み同士を比べる時は、両側を重みで指定します。少ない局数では偶然の差が出るので、`--seed` を変えても確かめます。
 
 ```bash
-target/release/tetrisai-arena.exe --games 100 --a-weights config/weights/fenrir.toml --a-opening td --b-weights config/weights/garruk.toml --b-opening td --late-next-ms 5 --max-pieces 3000 --block-margin 1 --timed --adjudicate
+target/release/tetrisai-arena.exe --games 100 --a-weights config/weights/alice.toml --a-opening td --b-weights config/weights/fenrir.toml --b-opening td --late-next-ms 5 --max-pieces 3000 --block-margin 1 --timed --adjudicate
 ```
 
 よく使うオプションです。全部の一覧は `crates/arena/src/main.rs` の先頭にあります。
@@ -236,7 +236,7 @@ target/release/tetrisai-arena.exe --games 100 --a-weights config/weights/fenrir.
 SPSA で調整します。途中経過は `--out` のフォルダに保存され、続きから再開できます。オプションは `crates/arena/src/bin/tune.rs` の先頭に書いてあります。
 
 ```bash
-target/release/tune.exe --out records/tune_new --init config/weights/fenrir.toml --own-opening td --hours 2 --width 64 --games 64 --block-margin 1 --timed
+target/release/tune.exe --out records/tune_new --init config/weights/alice.toml --own-opening td --hours 2 --width 64 --games 64 --block-margin 1 --timed
 ```
 
 `--own-opening` は開幕の作戦です(bot の `--opening` と同じ値。`style=` は使えません)。最後の NEXT は、対戦シミュレーターの `--late-next-ms 5` と同じく、実機の順番で見せます。
@@ -246,7 +246,7 @@ target/release/tune.exe --out records/tune_new --init config/weights/fenrir.toml
 発火できた割合や、REN を切った手の数を数えます。オプションは `crates/arena/src/bin/c4w_audit.rs` の先頭に書いてあります。
 
 ```bash
-target/release/c4w_audit.exe --weights config/weights/fenrir.toml --opening td --games 200
+target/release/c4w_audit.exe --weights config/weights/alice.toml --opening td --games 200
 ```
 
 対局は、対戦シミュレーターと同じ進め方(手の時間・攻撃が届くまでの時間・NEXT が見える順番を実機に合わせる)で、どちらかが倒れるまで打ちます。`--opponent <重み>` で相手の重みを変えられます。集計は両側の手を合わせた数です。
@@ -288,7 +288,7 @@ cargo run --release --example bench_movegen
 Releases に置く zip を作ります。コミットしていない変更があると止まります。
 
 ```bash
-python tools/package_engine.py v1.3.0 Fenrir
+python tools/package_engine.py v1.3.1 Alice
 ```
 
 ## UED・TBA との関係

@@ -726,11 +726,11 @@ mod tests {
         assert_eq!(Path::new(&got), dir.join("b.toml"));
         assert!(style_weights(config.to_str(), "nanika").unwrap_err().contains("nanika"));
         assert!(style_weights(None, "b2b").is_err(), "--config が無ければフォルダが分からない");
-        // 実際の表: どの打ち方も、読める重みのファイルを指している
-        let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/weights/run16.toml");
+        // 実際の表: 標準と B2B 重視は選べない(2026-12-28・ユーザー「標準とB2B重視の選択肢は不要だと思います」)。
+        // 残りの打ち方が読める重みを指していることは、下の「コードネームのある重みは…」で確かめる
+        let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/weights/alice.toml");
         for name in ["standard", "b2b"] {
-            let path = style_weights(real.to_str(), name).unwrap();
-            load_weights(Some(&path)).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(style_weights(real.to_str(), name).unwrap_err().contains(name));
         }
     }
 
@@ -739,8 +739,6 @@ mod tests {
         // 【2026-12-13・ユーザー「KasugAI_Rydia のようにしたい」】ネームプレートに出る名前
         let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/weights/run16.toml");
         for (style, name) in [
-            ("standard", "KasugAI"),
-            ("b2b", "KasugAI"),
             ("rydia", "KasugAI_Rydia"),
             ("kain", "KasugAI_Kain"),
             ("rocbouquet", "KasugAI_Rocbouquet"),
@@ -749,6 +747,7 @@ mod tests {
             ("birds", "KasugAI_Birds"),
             ("garruk", "KasugAI_Garruk"),
             ("fenrir", "KasugAI_Fenrir"),
+            ("alice", "KasugAI_Alice"),
         ] {
             let path = style_weights(real.to_str(), style).unwrap();
             let w = load_weights(Some(&path)).unwrap_or_else(|e| panic!("{style}: {e}"));

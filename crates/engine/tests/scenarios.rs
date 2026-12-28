@@ -901,3 +901,32 @@ fn 配るfenrirの重みは先のミノを予測し安全度と癖の直しを�
         assert!(w.ren_cut_on < 0.0 && w.ren_cut_on_min == 7 && w.mid_air_stop <= -100.0);
     }
 }
+
+/// 配る重み alice.toml(v1.3.1)は、相手のマスが奇数の時だけ C4W を組み、Tスピンミニは B2B をつなぐ分を足しても得にならない。
+/// C4W を組む間・危ない時・迎え撃つ時の重みは、ミニの点のほかは Fenrir と同じ
+#[test]
+fn 配るaliceの重みは奇数の時だけc4wを組み低い時はミニを得にしない() {
+    // 【2026-12-28・ユーザー「TSM（Tスピンミニ）を多用する癖があります」「ほとんどの場合は遅くなるだけで得にならないです」】
+    let load = |name: &str| -> Weights {
+        let path = format!("{}/../../config/weights/{name}.toml", env!("CARGO_MANIFEST_DIR"));
+        toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    };
+    let (alice, fenrir) = (load("alice"), load("fenrir"));
+    assert_eq!(alice.codename, "Alice");
+    assert!(alice.c4w_odd_only && alice.c4w_mid_height == 5);
+    assert!(alice.t_near > 0.0 && alice.well_ready > 0.0 && alice.col_transitions < 0.0 && alice.ready_rows < 0.0);
+    fn layers(w: &Weights) -> [&Weights; 2] {
+        [&w.c4w_open, &w.counter].map(|x| x.as_deref().unwrap())
+    }
+    for w in layers(&alice).into_iter().chain([&alice]) {
+        for i in 1..=2 {
+            assert!(w.mini_spin_clears[i] + w.back_to_back_clear < 0.0);
+        }
+    }
+    for (a, f) in layers(&alice).into_iter().zip(layers(&fenrir)) {
+        let same = Weights { mini_spin_clears: f.mini_spin_clears, ..a.clone() };
+        assert!(&same == f, "ミニの点のほかは同じ");
+    }
+    // 高くて危ない時は、1段でも早く消す方が先なので、ミニの点も Fenrir のまま
+    assert!(alice.danger == fenrir.danger && alice.danger_height == fenrir.danger_height);
+}

@@ -1,8 +1,7 @@
 # 打ち方の名前 → 重みのファイル(このフォルダの中)。bot の `--opening` に「style=名前」を混ぜると、
 # `--config` の代わりにここで引いたファイルを読む(TBA の全自動の設定の「打ち方」。2026-11-14)。
-# 重みを入れ替えたら、ここのファイル名を直す
-standard = "run16.toml"
-b2b = "b2b.toml"
+# 重みを入れ替えたら、ここのファイル名を直す。
+# 標準(run16.toml)と B2B 重視(b2b.toml)は 2026-12-28 に外した(v1.3.1。ファイルは記録として残す)
 rydia = "rydia.toml"
 kain = "kain.toml"
 rocbouquet = "rocbouquet.toml"
@@ -11,3 +10,4 @@ noel = "noel.toml"
 birds = "birds.toml"
 garruk = "garruk.toml"
 fenrir = "fenrir.toml"
+alice = "alice.toml"
