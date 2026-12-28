@@ -1,0 +1,31 @@
+{
+  "format": 1,
+  "weights": [
+    {"file": "alice.toml", "name": "Alice", "version": "v1.3.1", "date": "2026-12-28", "group": "main", "recommended": true,
+     "description": "Fenrir の C4W の組み方と中盤の重みを直し、Tスピンミニを使いすぎる癖をなくした重みです。",
+     "description_en": "Fixes how Fenrir builds C4W and its midgame weights, and stops it from overusing T-Spin Minis."},
+    {"file": "fenrir.toml", "name": "Fenrir", "version": "v1.3.0", "date": "2026-12-24", "group": "past",
+     "description": "Garruk から学習し直し、まだ見えていない NEXT の予測を足した重みです。",
+     "description_en": "Retrained from Garruk, with prediction of NEXT pieces that are not visible yet."},
+    {"file": "garruk.toml", "name": "Garruk", "version": "v1.2.4", "date": "2026-12-22", "group": "past",
+     "description": "Birds を元に、長い REN を切らないなど、実機で見つかった癖を直した重みです。",
+     "description_en": "Based on Birds, fixing habits found in real games, such as cutting long combos."},
+    {"file": "birds.toml", "name": "Birds", "version": "v1.2.3", "date": "2026-12-19", "group": "past",
+     "description": "Noel を元に、中盤でも C4W を組み直す仕組みなどを足した重みです。",
+     "description_en": "Based on Noel, with rebuilding C4W in the midgame and more."},
+    {"file": "noel.toml", "name": "Noel", "version": "v1.2.2", "date": "2026-12-16", "group": "past",
+     "description": "Edge を元に、C4W を組み切れるかの見積もり、開幕をパフェまで見通す読み、打てるテトリスを先延ばしする手の減点などを足した重みです。",
+     "description_en": "Based on Edge, with a check that C4W can be completed, opening lookahead up to a perfect clear, and a penalty for delaying Tetrises."},
+    {"file": "edge.toml", "name": "Edge", "version": "v1.2.1", "date": "2026-12-13", "group": "past",
+     "description": "Rocbouquet を元に、TST を撃てる時はすぐ撃つようにした重みです。",
+     "description_en": "Based on Rocbouquet, firing a TST as soon as it is available."},
+    {"file": "rocbouquet.toml", "name": "Rocbouquet", "version": "v1.2.0", "date": "2026-12-09", "group": "past",
+     "description": "Kain を元に、井戸の列の位置の減点を足した重みです。",
+     "description_en": "Based on Kain, with a penalty for the position of the well column."},
+    {"file": "kain.toml", "name": "Kain", "version": "v1.1.0", "date": "2026-12-08", "group": "past",
+     "description": "Rydia を元に、C-Spin の屋根の読みを足した重みです。",
+     "description_en": "Based on Rydia, with reading of C-Spin overhangs."},
+    {"file": "rydia.toml", "name": "Rydia", "version": "v1.0.0", "date": "2026-12-01", "group": "past",
+     "description": "KasugAI v1.0.0 の重みです。", "description_en": "The weights of KasugAI v1.0.0."}
+  ]
+}

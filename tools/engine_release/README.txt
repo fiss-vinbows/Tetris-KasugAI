@@ -13,6 +13,7 @@ UED(Universal Engine Dock)に登録して使う、ぷよぷよテトリス2 の�
   kain.toml          評価の重み Kain(ななつ前の版のおすすめ)
   rydia.toml         評価の重み Rydia(やっつ前の版のおすすめ)
   styles.toml        打ち方の名前と重みのファイルの対応
+  weights.json       重みの名前・版・説明の一覧(対応した版の UED が、重みを選ぶ画面に出す。無くても動く)
   LICENSE            ライセンス(MIT)
 
 入れ方(同梱の KasugAI を差し替える。おすすめ)

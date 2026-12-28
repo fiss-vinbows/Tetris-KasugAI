@@ -177,7 +177,7 @@ target/release/tetrisai-bot.exe --config config/weights/alice.toml --opening td
 | `crates/arena/` | 対戦シミュレーター `tetrisai-arena.exe`、自動調整 `tune`、C4W の集計 `c4w_audit`、学習の記録を作る `az_record` |
 | `crates/az/` | AlphaZero 型の思考の実験(ネットワークの入力と学習の記録)。配布物の bot では使っていません |
 | `config/rules/ppt2.toml` | ぷよテト2のルールの数値(「暫定」は実機で要確認) |
-| `config/weights/` | 評価の重みと、打ち方の一覧 `styles.toml` |
+| `config/weights/` | 評価の重み、打ち方の一覧 `styles.toml`、配る重みの名前と説明の一覧 `weights.json` |
 | `docs/ALPHAZERO_DESIGN.md` | AlphaZero 型の設計案 |
 | `docs/images/` | README のロゴの画像 |
 | `tools/package_engine.py`・`tools/engine_release/` | 配布する zip を作る道具と、zip に入れる説明書き |
